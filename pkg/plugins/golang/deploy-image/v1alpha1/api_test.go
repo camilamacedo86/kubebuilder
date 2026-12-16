@@ -75,6 +75,20 @@ var _ = Describe("createAPISubcommand", func() {
 	})
 
 	Context("PreScaffold validation", func() {
+		// PreScaffold needs the cmd/main.go of a go/v4 project, so accepted flags return no error.
+		BeforeEach(func() {
+			projectDir := GinkgoT().TempDir()
+			Expect(os.MkdirAll(filepath.Join(projectDir, "cmd"), 0o755)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(projectDir, "cmd", "main.go"), []byte("package main"), 0o644)).To(Succeed())
+
+			previousDir, err := os.Getwd()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(os.Chdir(projectDir)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(os.Chdir(previousDir)).To(Succeed())
+			})
+		})
+
 		DescribeTable("should check --image-container-port and --run-as-user as Kubernetes does",
 			func(port, runAsUser, expectedError string) {
 				subCmd.image = "memcached:1.6.26-alpine"
@@ -84,8 +98,7 @@ var _ = Describe("createAPISubcommand", func() {
 				err := subCmd.PreScaffold(fs)
 
 				if expectedError == "" {
-					Expect(err).NotTo(MatchError(ContainSubstring("--image-container-port")))
-					Expect(err).NotTo(MatchError(ContainSubstring("--run-as-user")))
+					Expect(err).NotTo(HaveOccurred())
 					return
 				}
 				Expect(err).To(MatchError(ContainSubstring(expectedError)))
@@ -103,20 +116,6 @@ var _ = Describe("createAPISubcommand", func() {
 		)
 
 		Context("with --image", func() {
-			// PreScaffold needs the cmd/main.go of a go/v4 project, so an accepted image returns no error.
-			BeforeEach(func() {
-				projectDir := GinkgoT().TempDir()
-				Expect(os.MkdirAll(filepath.Join(projectDir, "cmd"), 0o755)).To(Succeed())
-				Expect(os.WriteFile(filepath.Join(projectDir, "cmd", "main.go"), []byte("package main"), 0o644)).To(Succeed())
-
-				previousDir, err := os.Getwd()
-				Expect(err).NotTo(HaveOccurred())
-				Expect(os.Chdir(projectDir)).To(Succeed())
-				DeferCleanup(func() {
-					Expect(os.Chdir(previousDir)).To(Succeed())
-				})
-			})
-
 			// The tag must be valid for a registry. It does not have to be a valid label value: the
 			// scaffolded controller leaves the version label out when it is not.
 			DescribeTable("should accept a valid image",
