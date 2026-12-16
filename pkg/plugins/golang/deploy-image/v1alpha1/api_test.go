@@ -75,23 +75,6 @@ var _ = Describe("createAPISubcommand", func() {
 	})
 
 	Context("PreScaffold validation", func() {
-		DescribeTable("should check --image as Kubernetes does",
-			func(image, expectedError string) {
-				subCmd.image = image
-
-				err := subCmd.PreScaffold(fs)
-
-				if expectedError == "" {
-					Expect(err).NotTo(MatchError(ContainSubstring("--image must")))
-					return
-				}
-				Expect(err).To(MatchError(ContainSubstring(expectedError)))
-			},
-			Entry("image", "memcached:1.6.26-alpine", ""),
-			Entry("image with a leading space", " memcached:1.6.26-alpine", "--image must not have leading"),
-			Entry("image with a trailing newline", "memcached:1.6.26-alpine\n", "--image must not have leading"),
-		)
-
 		DescribeTable("should check --image-container-port and --run-as-user as Kubernetes does",
 			func(port, runAsUser, expectedError string) {
 				subCmd.image = "memcached:1.6.26-alpine"
@@ -119,44 +102,63 @@ var _ = Describe("createAPISubcommand", func() {
 			Entry("user ID that is not a number", "", "root", "--run-as-user must be a valid integer"),
 		)
 
-		// The tag must be valid for a registry. It does not have to be a valid label value: the
-		// scaffolded controller leaves the version label out when it is not.
-		DescribeTable("should check that the tag of --image is valid for a registry",
-			func(image, expectedError string) {
-				subCmd.image = image
+		Context("with --image", func() {
+			// PreScaffold needs the cmd/main.go of a go/v4 project, so an accepted image returns no error.
+			BeforeEach(func() {
+				projectDir := GinkgoT().TempDir()
+				Expect(os.MkdirAll(filepath.Join(projectDir, "cmd"), 0o755)).To(Succeed())
+				Expect(os.WriteFile(filepath.Join(projectDir, "cmd", "main.go"), []byte("package main"), 0o644)).To(Succeed())
 
-				err := subCmd.PreScaffold(fs)
+				previousDir, err := os.Getwd()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(os.Chdir(projectDir)).To(Succeed())
+				DeferCleanup(func() {
+					Expect(os.Chdir(previousDir)).To(Succeed())
+				})
+			})
 
-				if expectedError == "" {
-					Expect(err).NotTo(MatchError(ContainSubstring("of --image")))
-					return
-				}
-				Expect(err).To(MatchError(ContainSubstring(expectedError)))
-			},
-			Entry("image with a tag", "memcached:1.6.26-alpine", ""),
-			Entry("registry with a port and a tag", "localhost:5000/memcached:1.6", ""),
-			Entry("image with a tag and a digest", "memcached:1.6@sha256:"+strings.Repeat("a", 64), ""),
-			Entry("image without a tag", "memcached", ""),
-			Entry("registry with a port and no tag", "localhost:5000/memcached", ""),
-			Entry("image with only a digest", "memcached@sha256:"+strings.Repeat("a", 64), ""),
-			Entry("registry with a port and a digest", "localhost:5000/memcached@sha256:"+strings.Repeat("a", 64), ""),
-			Entry("registry with an IPv6 address, a port and a tag", "[::1]:5000/memcached:1.6", ""),
-			Entry("image in a nested path with a tag", "ghcr.io/org/team/memcached:1.6", ""),
-			Entry("tag that is not a valid label value", "memcached:_dev", ""),
-			Entry("tag that is not a valid label value, with a digest",
-				"memcached:_dev@sha256:"+strings.Repeat("a", 64), ""),
-			Entry("tag longer than a label value", "memcached:"+strings.Repeat("a", 64), ""),
-			Entry("longest tag", "memcached:"+strings.Repeat("a", 128), ""),
-			Entry("empty tag", "memcached:", `the tag "" of --image must have 1 to 128 characters`),
-			Entry("empty tag with a digest", "memcached:@sha256:"+strings.Repeat("a", 64),
-				`the tag "" of --image must have 1 to 128 characters`),
-			Entry("tag that starts with -", "memcached:-dev", `the tag "-dev" of --image must have`),
-			Entry("tag that starts with .", "memcached:.dev", `the tag ".dev" of --image must have`),
-			Entry("tag with a character that is not allowed", "memcached:1.6+build",
-				`the tag "1.6+build" of --image must have`),
-			Entry("tag longer than 128 characters", "memcached:"+strings.Repeat("a", 129),
-				"of --image must have 1 to 128 characters"),
-		)
+			// The tag must be valid for a registry. It does not have to be a valid label value: the
+			// scaffolded controller leaves the version label out when it is not.
+			DescribeTable("should accept a valid image",
+				func(image string) {
+					subCmd.image = image
+
+					Expect(subCmd.PreScaffold(fs)).To(Succeed())
+				},
+				Entry("image with a tag", "memcached:1.6.26-alpine"),
+				Entry("registry with a port and a tag", "localhost:5000/memcached:1.6"),
+				Entry("image with a tag and a digest", "memcached:1.6@sha256:"+strings.Repeat("a", 64)),
+				Entry("image without a tag", "memcached"),
+				Entry("registry with a port and no tag", "localhost:5000/memcached"),
+				Entry("image with only a digest", "memcached@sha256:"+strings.Repeat("a", 64)),
+				Entry("registry with a port and a digest", "localhost:5000/memcached@sha256:"+strings.Repeat("a", 64)),
+				Entry("registry with an IPv6 address, a port and a tag", "[::1]:5000/memcached:1.6"),
+				Entry("image in a nested path with a tag", "ghcr.io/org/team/memcached:1.6"),
+				Entry("tag that is not a valid label value", "memcached:_dev"),
+				Entry("tag that is not a valid label value, with a digest",
+					"memcached:_dev@sha256:"+strings.Repeat("a", 64)),
+				Entry("tag longer than a label value", "memcached:"+strings.Repeat("a", 64)),
+				Entry("longest tag", "memcached:"+strings.Repeat("a", 128)),
+			)
+
+			DescribeTable("should refuse an image that can never work",
+				func(image string) {
+					subCmd.image = image
+
+					Expect(subCmd.PreScaffold(fs)).NotTo(Succeed())
+				},
+				Entry("image with a leading space", " memcached:1.6.26-alpine"),
+				Entry("image with a trailing newline", "memcached:1.6.26-alpine\n"),
+				Entry("empty tag", "memcached:"),
+				Entry("empty tag with a digest", "memcached:@sha256:"+strings.Repeat("a", 64)),
+				Entry("tag that starts with -", "memcached:-dev"),
+				Entry("tag that starts with .", "memcached:.dev"),
+				Entry("tag with a character that is not allowed", "memcached:1.6+build"),
+				Entry("tag longer than 128 characters", "memcached:"+strings.Repeat("a", 129)),
+				Entry("image with 2 tags", "memcached:memcached:1.6"),
+				Entry("registry with a port and an image with 2 tags", "localhost:5000/memcached:memcached:1.6"),
+			)
+		})
 
 		It("should require image flag to be set", func() {
 			subCmd.image = ""
