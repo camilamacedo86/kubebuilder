@@ -78,6 +78,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -295,6 +296,29 @@ var _ = Describe("{{ .Resource.Kind }} controller", func() {
 	})
 
 	Context("when building the Deployment of a {{ .Resource.Kind }}", func() {
+		// newDeployment builds the Deployment of a {{ .Resource.Kind }} with the name, in the namespace of the tests
+		newDeployment := func(name string) *appsv1.Deployment {
+			{{ lower .Resource.Kind }}Reconciler := &{{ .Resource.Kind }}Reconciler{
+				Client: k8sClient,
+				Scheme: k8sClient.Scheme(),
+			}
+			{{ lower .Resource.Kind }} := &{{ .Resource.ImportAlias }}.{{ .Resource.Kind }}{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      name,
+					Namespace: "test-{{ lower .Resource.Kind }}",
+				},
+				Spec: {{ .Resource.ImportAlias }}.{{ .Resource.Kind }}Spec{
+					Size: new(int32(1)),
+					{{ if not (isEmptyStr .Port) -}}
+					ContainerPort: {{ .Port }},
+					{{- end }}
+				},
+			}
+			deployment, err := {{ lower .Resource.Kind }}Reconciler.deploymentFor{{ .Resource.Kind }}({{ lower .Resource.Kind }})
+			Expect(err).NotTo(HaveOccurred())
+			return deployment
+		}
+
 		It("should leave the version label out when the image has no tag", func() {
 			GinkgoT().Setenv("{{ upper .Resource.Kind }}_IMAGE", "example.com/image")
 
@@ -329,6 +353,32 @@ var _ = Describe("{{ .Resource.Kind }} controller", func() {
 			Expect(validation.IsValidLabelValue(primary["app.kubernetes.io/instance"])).To(BeEmpty())
 			Expect(validation.IsValidLabelValue(replica["app.kubernetes.io/instance"])).To(BeEmpty())
 			Expect(primary).NotTo(Equal(replica))
+		})
+
+		It("should give two {{ .Resource.Kind }}s in the same namespace selectors that match only their own Pods", func() {
+			GinkgoT().Setenv("{{ upper .Resource.Kind }}_IMAGE", "example.com/image:test")
+			primary := newDeployment("test-{{ lower .Resource.Kind }}-primary")
+			replica := newDeployment("test-{{ lower .Resource.Kind }}-replica")
+
+			primarySelector, err := metav1.LabelSelectorAsSelector(primary.Spec.Selector)
+			Expect(err).NotTo(HaveOccurred())
+			replicaSelector, err := metav1.LabelSelectorAsSelector(replica.Spec.Selector)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(primarySelector.Matches(labels.Set(primary.Spec.Template.Labels))).To(BeTrue())
+			Expect(primarySelector.Matches(labels.Set(replica.Spec.Template.Labels))).To(BeFalse())
+			Expect(replicaSelector.Matches(labels.Set(replica.Spec.Template.Labels))).To(BeTrue())
+			Expect(replicaSelector.Matches(labels.Set(primary.Spec.Template.Labels))).To(BeFalse())
+		})
+
+		It("should keep the selector when the tag of the image changes", func() {
+			GinkgoT().Setenv("{{ upper .Resource.Kind }}_IMAGE", "example.com/image:v1")
+			before := newDeployment("test-{{ lower .Resource.Kind }}")
+			GinkgoT().Setenv("{{ upper .Resource.Kind }}_IMAGE", "example.com/image:v2")
+			after := newDeployment("test-{{ lower .Resource.Kind }}")
+
+			Expect(after.Spec.Selector).To(Equal(before.Spec.Selector))
+			Expect(before.Spec.Template.Labels).To(HaveKeyWithValue("app.kubernetes.io/version", "v1"))
+			Expect(after.Spec.Template.Labels).To(HaveKeyWithValue("app.kubernetes.io/version", "v2"))
 		})
 
 		// The Pods have the version label only when the image has a tag that is a valid label value
