@@ -165,8 +165,12 @@ func runDeployImageTests(kbc *utils.TestContext) {
 			To(Equal("Running"), "incorrect controller pod status")
 	}
 	defer func() {
+		// The output is for a person who debugs a failure. It is read while Kubernetes
+		// removes what the deleted custom resource owned, so an error is printed, not asserted.
 		out, errDescribe := kbc.Kubectl.CommandInNamespace("describe", "all")
-		Expect(errDescribe).NotTo(HaveOccurred())
+		if errDescribe != nil {
+			_, _ = fmt.Fprintf(GinkgoWriter, "could not describe the resources of the namespace: %v\n", errDescribe)
+		}
 		_, _ = fmt.Fprintln(GinkgoWriter, out)
 	}()
 	Eventually(verifyControllerUp).Should(Succeed())

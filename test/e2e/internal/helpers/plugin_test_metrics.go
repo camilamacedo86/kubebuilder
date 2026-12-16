@@ -74,8 +74,12 @@ func GetControllerPodName(kbc *utils.TestContext) string {
 		return nil
 	}
 	defer func() {
-		out, err := kbc.Kubectl.CommandInNamespace("describe", "all")
-		Expect(err).NotTo(HaveOccurred())
+		// The output is for a person who debugs a failure. It is read while Kubernetes
+		// removes what the test deleted, so an error is printed, not asserted.
+		out, errDescribe := kbc.Kubectl.CommandInNamespace("describe", "all")
+		if errDescribe != nil {
+			_, _ = fmt.Fprintf(GinkgoWriter, "could not describe the resources of the namespace: %v\n", errDescribe)
+		}
 		_, _ = fmt.Fprintln(GinkgoWriter, out)
 	}()
 	Eventually(verifyControllerUp, 5*time.Minute, time.Second).Should(Succeed())
