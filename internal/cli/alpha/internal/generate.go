@@ -26,6 +26,7 @@ import (
 	"strings"
 
 	"sigs.k8s.io/kubebuilder/v4/internal/cli/alpha/internal/common"
+	"sigs.k8s.io/kubebuilder/v4/internal/deployimage"
 	"sigs.k8s.io/kubebuilder/v4/pkg/config"
 	"sigs.k8s.io/kubebuilder/v4/pkg/config/store"
 	"sigs.k8s.io/kubebuilder/v4/pkg/model/resource"
@@ -64,7 +65,7 @@ func (opts *Generate) Generate() error {
 		return fmt.Errorf("error loading project config: %v", err)
 	}
 
-	controllers, sharedControllers, err := checkRegeneration(projectConfig.Config(), opts.InputDir)
+	plan, err := checkRegeneration(projectConfig.Config(), opts.InputDir)
 	if err != nil {
 		return err
 	}
@@ -168,11 +169,11 @@ func (opts *Generate) Generate() error {
 		return fmt.Errorf("error initializing project config: %w", err)
 	}
 
-	if err = kubebuilderCreate(projectConfig, controllers); err != nil {
+	if err = kubebuilderCreate(projectConfig, plan.controllers); err != nil {
 		return fmt.Errorf("error creating project config: %w", err)
 	}
 
-	if err = recordSharedControllers(sharedControllers); err != nil {
+	if err = recordSharedControllers(plan.sharedControllers); err != nil {
 		return fmt.Errorf("error recording shared controllers: %w", err)
 	}
 
@@ -189,7 +190,7 @@ func (opts *Generate) Generate() error {
 		return fmt.Errorf("error migrating Helm plugin: %w", err)
 	}
 
-	if err = migrateDeployImagePlugin(projectConfig); err != nil {
+	if err = migrateDeployImagePlugin(plan.deployImageResources); err != nil {
 		return fmt.Errorf("error migrating deploy-image plugin: %w", err)
 	}
 
@@ -403,53 +404,43 @@ func migrateAutoUpdatePlugin(s store.Store) error {
 	return nil
 }
 
-// Migrates the Deploy Image plugin.
-func migrateDeployImagePlugin(s store.Store) error {
-	key := plugin.GetPluginKeyForConfig(s.Config().GetPluginChain(), deployimagev1alpha1.Plugin{})
+func planDeployImage(cfg config.Config) ([]deployimagev1alpha1.ResourceData, error) {
+	key := plugin.GetPluginKeyForConfig(cfg.GetPluginChain(), deployimagev1alpha1.Plugin{})
 	canonicalKey := plugin.KeyFor(deployimagev1alpha1.Plugin{})
-	var deployImagePlugin deployimagev1alpha1.PluginConfig
-	found := true
-
-	var err error
-	err = s.Config().DecodePluginConfig(key, &deployImagePlugin)
+	var saved deployimagev1alpha1.PluginConfig
+	err := cfg.DecodePluginConfig(key, &saved)
+	if key != canonicalKey && errors.As(err, &config.PluginKeyNotFoundError{}) {
+		err = cfg.DecodePluginConfig(canonicalKey, &saved)
+	}
+	if errors.As(err, &config.PluginKeyNotFoundError{}) || errors.As(err, &config.UnsupportedFieldError{}) {
+		return nil, nil
+	}
 	if err != nil {
-		switch {
-		case errors.As(err, &config.PluginKeyNotFoundError{}):
-			found = false
-			if key != canonicalKey {
-				if err = s.Config().DecodePluginConfig(canonicalKey, &deployImagePlugin); err != nil {
-					switch {
-					case errors.As(err, &config.PluginKeyNotFoundError{}):
-						// still not found
-					case errors.As(err, &config.UnsupportedFieldError{}):
-						slog.Info("Project config version does not support plugin metadata, skipping Deploy Image migration")
-						return nil
-					default:
-						return fmt.Errorf("failed to decode deploy-image plugin config: %w", err)
-					}
-				} else {
-					found = true
-				}
+		return nil, fmt.Errorf("failed to decode deploy-image plugin config: %w", err)
+	}
+
+	resources := uniqueDeployImageResources(saved.Resources)
+	names := make([]deployimage.Names, 0, len(resources))
+	for _, r := range resources {
+		current := deployimage.NamesFor(r.Options.ControllerName, r.Kind, r.Group, cfg.IsMultiGroup())
+		for i, existing := range names {
+			if err := current.CheckConflict(existing); err != nil {
+				other := resources[i]
+				return nil, fmt.Errorf("deploy-image controllers for %s/%s/%s and %s/%s/%s conflict: %w",
+					other.Group, other.Version, other.Kind, r.Group, r.Version, r.Kind, err)
 			}
-		case errors.As(err, &config.UnsupportedFieldError{}):
-			slog.Info("Project config version does not support plugin metadata, skipping Deploy Image migration")
-			return nil
-		default:
-			return fmt.Errorf("failed to decode deploy-image plugin config: %w", err)
 		}
+		names = append(names, current)
 	}
+	return resources, nil
+}
 
-	if !found {
-		slog.Info("Deploy-image plugin not found, skipping migration")
-		return nil
-	}
-
-	for _, r := range uniqueDeployImageResources(deployImagePlugin.Resources) {
+func migrateDeployImagePlugin(resources []deployimagev1alpha1.ResourceData) error {
+	for _, r := range resources {
 		if err := createAPIWithDeployImage(r); err != nil {
 			return fmt.Errorf("failed to create API with deploy-image: %w", err)
 		}
 	}
-
 	return nil
 }
 
@@ -583,6 +574,9 @@ func getDeployImageOptions(resourceData deployimagev1alpha1.ResourceData) []stri
 	if resourceData.Options.Image != "" {
 		args = append(args, fmt.Sprintf("--image=%s", resourceData.Options.Image))
 	}
+	if resourceData.Options.ControllerName != "" {
+		args = append(args, "--controller-name="+resourceData.Options.ControllerName)
+	}
 	if resourceData.Options.ContainerCommand != "" {
 		args = append(args, fmt.Sprintf("--image-container-command=%s", resourceData.Options.ContainerCommand))
 	}
@@ -619,26 +613,38 @@ func createAPI(res resource.Resource) error {
 	return nil
 }
 
-// checkRegeneration checks, before anything is cleaned or scaffolded, that the project can be
-// regenerated, so a project that cannot is left as it is. It returns the controllers to scaffold and
-// the controllers that versions of a kind share.
-func checkRegeneration(cfg config.Config, inputDir string) ([]controllerStep, map[resource.GVK][]string, error) {
+type regenerationPlan struct {
+	controllers          []controllerStep
+	sharedControllers    map[resource.GVK][]string
+	deployImageResources []deployimagev1alpha1.ResourceData
+}
+
+// checkRegeneration validates the saved controllers before in-place generation removes any files.
+func checkRegeneration(cfg config.Config, inputDir string) (*regenerationPlan, error) {
 	// Regeneration writes the PROJECT file in the current format, so it must be migratable.
 	if _, err := cfg.MarshalYAML(); err != nil {
-		return nil, nil, fmt.Errorf("cannot migrate the PROJECT file in %q, rename or remove the controller it "+
+		return nil, fmt.Errorf("cannot migrate the PROJECT file in %q, rename or remove the controller it "+
 			"names and run again: %w", inputDir, err)
 	}
 
 	resources, err := cfg.GetResources()
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get resources: %w", err)
+		return nil, fmt.Errorf("failed to get resources: %w", err)
 	}
-	if err := validateDuplicateControllerNames(resources, cfg.IsMultiGroup()); err != nil {
-		return nil, nil, fmt.Errorf("cannot regenerate the project in %q: %w", inputDir, err)
+	if err = validateDuplicateControllerNames(resources, cfg.IsMultiGroup()); err != nil {
+		return nil, fmt.Errorf("cannot regenerate the project in %q: %w", inputDir, err)
+	}
+	deployImageResources, err := planDeployImage(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("cannot regenerate the project in %q: %w", inputDir, err)
 	}
 	controllers, shared := planControllers(resources)
 
-	return controllers, shared, nil
+	return &regenerationPlan{
+		controllers:          controllers,
+		sharedControllers:    shared,
+		deployImageResources: deployImageResources,
+	}, nil
 }
 
 // controllerStep is a controller that the regeneration scaffolds for a resource.

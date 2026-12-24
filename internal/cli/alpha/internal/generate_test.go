@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/kubebuilder/v4/pkg/config"
 	"sigs.k8s.io/kubebuilder/v4/pkg/config/store"
 	"sigs.k8s.io/kubebuilder/v4/pkg/model/resource"
+	"sigs.k8s.io/kubebuilder/v4/pkg/plugin"
 	deployimagev1alpha1 "sigs.k8s.io/kubebuilder/v4/pkg/plugins/golang/deploy-image/v1alpha1"
 	autoupdatev1alpha "sigs.k8s.io/kubebuilder/v4/pkg/plugins/optional/autoupdate/v1alpha"
 	"sigs.k8s.io/kubebuilder/v4/test/e2e/utils"
@@ -559,15 +560,24 @@ var _ = Describe("generate: get-args-helpers", func() {
 		It("returns correct options", func() {
 			rd := deployimagev1alpha1.ResourceData{}
 			rd.Options.Image = "test-kubebuilder"
+			rd.Options.ControllerName = "captain-backup"
 			rd.Options.ContainerCommand = "echo 'Hello'"
 			rd.Options.ContainerPort = "8000"
 			rd.Options.RunAsUser = fixtureTest
 			opts := getDeployImageOptions(rd)
 			Expect(opts).To(ContainElements("--image=test-kubebuilder",
+				"--controller-name=captain-backup",
 				"--image-container-command=echo 'Hello'",
 				"--image-container-port=8000",
 				"--run-as-user="+fixtureTest,
 				"--plugins=deploy-image.go.kubebuilder.io/v1-alpha"))
+		})
+
+		It("keeps the default name for projects that did not record a controller name", func() {
+			rd := deployimagev1alpha1.ResourceData{}
+			rd.Options.Image = "busybox:1.36"
+			Expect(getDeployImageOptions(rd)).To(ConsistOf(
+				"--image=busybox:1.36", "--plugins=deploy-image.go.kubebuilder.io/v1-alpha"))
 		})
 	})
 
@@ -1339,11 +1349,9 @@ var _ = Describe("generate: migrate-plugins", func() {
 		})
 	})
 
-	Context("migrateDeployImagePlugin", func() {
-		It("returns error if failed to decode Deploy Image plugin", func() {
-			cfg := &fakeConfig{pluginErr: &config.PluginKeyNotFoundError{Key: deployImagePluginKey}}
-			store := &fakeStore{cfg: cfg}
-			Expect(migrateDeployImagePlugin(store)).To(Succeed())
+	Context("planDeployImage", func() {
+		It("skips projects without Deploy Image", func() {
+			Expect(planDeployImage(&fakeConfig{})).To(BeEmpty())
 		})
 
 		It("returns error if decoding Deploy Image plugin config fails", func() {
@@ -1351,31 +1359,24 @@ var _ = Describe("generate: migrate-plugins", func() {
 				pluginErr: fmt.Errorf("decoding error"),
 				plugins:   map[string]any{deployImagePluginKey: map[string]any{}},
 			}
-			store := &fakeStore{cfg: cfg}
-			Expect(migrateDeployImagePlugin(store)).NotTo(Succeed())
+			_, err := planDeployImage(cfg)
+			Expect(err).To(MatchError(ContainSubstring("decoding error")))
 		})
 
-		It("migrates Deploy Image plugin successfully", func() {
-			cfg := &fakeConfig{plugins: map[string]any{deployImagePluginKey: map[string]any{}}}
-			store := &fakeStore{cfg: cfg}
-
-			// Mock resources for the plugin
+		It("uses the plugin configuration when the bundle has no saved resources", func() {
 			resources := []deployimagev1alpha1.ResourceData{
-				{
-					Group:   exampleDomain,
-					Version: "v1",
-					Kind:    exampleKind,
+				{Group: exampleDomain, Version: "v1", Kind: exampleKind},
+			}
+			cfg := &fakeConfig{
+				pluginChain: []string{deployImagePluginKey},
+				plugins: map[string]any{
+					plugin.KeyFor(deployimagev1alpha1.Plugin{}): deployimagev1alpha1.PluginConfig{Resources: resources},
 				},
 			}
-
-			cfg.pluginChain = []string{deployImagePluginKey}
-			store.cfg = cfg
-
-			// Use the mocked resources
-			for _, r := range resources {
-				Expect(createAPIWithDeployImage(r)).To(Succeed())
-			}
-			Expect(migrateDeployImagePlugin(store)).To(Succeed())
+			planned, err := planDeployImage(cfg)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(planned).To(Equal(resources))
+			Expect(migrateDeployImagePlugin(planned)).To(Succeed())
 		})
 	})
 })
@@ -1505,6 +1506,30 @@ version: "3"
 		Entry("for named controllers listed before the default", namedControllersBeforeDefault,
 			[]string{namedCtrl, defaultCtrl}),
 	)
+
+	It("rejects conflicting Deploy Image variables before cleaning the project", func() {
+		project := []byte(fmt.Sprintf(projectTemplate, legacyController, "Captain") + `multigroup: true
+plugins:
+  deploy-image.go.kubebuilder.io/v1-alpha:
+    resources:
+    - group: crew
+      version: v1
+      kind: Captain
+      options:
+        controllerName: ops-cache
+    - group: crew-ops
+      version: v1
+      kind: Sailor
+      options:
+        controllerName: cache
+`)
+		projectPath := filepath.Join(kbc.Dir, "PROJECT")
+		Expect(os.WriteFile(projectPath, project, 0o644)).To(Succeed())
+
+		Expect(g.Generate()).To(MatchError(ContainSubstring("CREW_OPS_CACHE_IMAGE")))
+		Expect(os.ReadFile(projectPath)).To(Equal(project))
+		Expect(filepath.Join(kbc.Dir, "kubebuilder.log")).NotTo(BeAnExistingFile())
+	})
 
 	// Older releases accepted controller names that generate the same reconciler. Regenerating such
 	// a project must stop before it cleans or scaffolds anything, so no controller is lost.

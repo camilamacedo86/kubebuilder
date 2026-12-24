@@ -151,6 +151,30 @@ var _ = Describe("alpha generate", func() {
 		}
 	})
 
+	It("should keep the deploy-image implementation on the named controller", func() {
+		Expect(kbc.Init("--domain", kbc.Domain)).To(Succeed())
+		Expect(kbc.CreateAPI("--group", kbc.Group, "--version", kbc.Version, "--kind", "Captain",
+			"--plugins", "go/v4,deploy-image/v1-alpha", "--resource", "--controller",
+			"--controller-name", "captain-backup", "--image", "busybox:1.36",
+			"--make=false", "--manifests=false")).To(Succeed())
+		testPath := filepath.Join("internal", "controller", "captain_backup_controller_test.go")
+		originalTest, err := os.ReadFile(filepath.Join(kbc.Dir, testPath))
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(kbc.Regenerate("--output-dir", snapshotDir)).To(Succeed())
+
+		controllerDir := filepath.Join(snapshotDir, "internal", "controller")
+		Expect(filepath.Join(controllerDir, "captain_controller.go")).NotTo(BeAnExistingFile())
+		controller, err := os.ReadFile(filepath.Join(controllerDir, "captain_backup_controller.go"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(controller)).To(ContainSubstring(`mgr.GetEventRecorder("captain-backup")`))
+		Expect(filepath.Join(controllerDir, "captain_controller_test.go")).NotTo(BeAnExistingFile())
+		Expect(os.ReadFile(filepath.Join(snapshotDir, testPath))).To(Equal(originalTest))
+		main, err := os.ReadFile(filepath.Join(snapshotDir, "cmd", "main.go"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.Count(string(main), "controller.CaptainBackupReconciler{")).To(Equal(1))
+	})
+
 	It("should record legacy and mixed controllers by name and leave the source PROJECT file unchanged",
 		func() {
 			const sailorKind = "Sailor"

@@ -342,6 +342,22 @@ var _ = Describe("createAPISubcommand", func() {
 				Expect(cfg.GetResources()).To(Equal(before))
 			})
 
+			It("should accept another version of the same kind with a distinct controller name", func() {
+				res.Version = "v2"
+				subCmd.options.ControllerName = "memcached-v2"
+
+				Expect(subCmd.InjectResource(res)).To(Succeed())
+			})
+
+			It("should require a distinct image variable for the same kind in another group", func() {
+				Expect(cfg.SetMultiGroup()).To(Succeed())
+				res.Group = "fleet"
+
+				Expect(subCmd.InjectResource(res)).To(MatchError(ContainSubstring("MEMCACHED_IMAGE")))
+				subCmd.options.ControllerName = "cache"
+				Expect(subCmd.InjectResource(res)).To(Succeed())
+			})
+
 			It("should accept another kind", func() {
 				res.Kind = "Busybox"
 				res.Plural = "busyboxes"
@@ -349,6 +365,21 @@ var _ = Describe("createAPISubcommand", func() {
 				Expect(subCmd.InjectResource(res)).To(Succeed())
 			})
 		})
+
+		DescribeTable("should detect conflicts across controller packages",
+			func(group, kind, controller, conflict string) {
+				Expect(cfg.SetMultiGroup()).To(Succeed())
+				Expect(cfg.EncodePluginConfig(plugin.KeyFor(Plugin{}), PluginConfig{Resources: []ResourceData{{
+					Group: "crew", Version: "v1", Kind: "Captain", Options: options{ControllerName: "ops-cache"},
+				}}})).To(Succeed())
+				res.Group, res.Kind = group, kind
+				subCmd.options.ControllerName = controller
+
+				Expect(subCmd.InjectResource(res)).To(MatchError(ContainSubstring(conflict)))
+			},
+			Entry("when the groups use different separators", "crew.ops", "Sailor", "cache", "CREW_OPS_CACHE_IMAGE"),
+			Entry("when only the registered name matches", "crew-ops", "Cache", "", "crew-ops-cache"),
+		)
 
 		Context("when a bundle that wraps the plugin is in the plugin chain", func() {
 			const bundleKey = "deploy-image.operator-sdk.io/v1-alpha"
