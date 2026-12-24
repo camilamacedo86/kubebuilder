@@ -17,10 +17,13 @@ limitations under the License.
 package controllers
 
 import (
+	"fmt"
+	"hash/fnv"
 	log "log/slog"
 	"path/filepath"
 
 	"sigs.k8s.io/kubebuilder/v4/pkg/machinery"
+	"sigs.k8s.io/kubebuilder/v4/pkg/model/resource"
 )
 
 var _ machinery.Template = &Controller{}
@@ -61,6 +64,22 @@ func (f *Controller) SetTemplateDefaults() error {
 	f.IfExistsAction = machinery.OverwriteFile
 
 	return nil
+}
+
+// ControllerRuntimeName matches the name go/v4 passes to Named.
+func (f *Controller) ControllerRuntimeName() string {
+	return resource.GetControllerName("", f.Resource.Kind, f.Resource.Group, f.MultiGroup)
+}
+
+// RecorderName keeps the controller name unless the group prefix makes it too long for an Event.
+func (f *Controller) RecorderName() string {
+	name := f.ControllerRuntimeName()
+	if len(name) <= 63 {
+		return name
+	}
+	hash := fnv.New32a()
+	_, _ = hash.Write([]byte(name))
+	return fmt.Sprintf("%s-%08x", name[:54], hash.Sum32())
 }
 
 //nolint:lll
@@ -706,7 +725,7 @@ func imageFor{{ .Resource.Kind }}() (string, error) {
 // the Deployment that the {{ .Resource.Kind }} owns. A change of either of them runs the reconcile.
 func (r *{{ .Resource.Kind }}Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Recorder == nil {
-		r.Recorder = mgr.GetEventRecorder("{{ lower .Resource.Kind }}-controller")
+		r.Recorder = mgr.GetEventRecorder("{{ .RecorderName }}")
 	}
 
 	return ctrl.NewControllerManagedBy(mgr).
@@ -717,11 +736,7 @@ func (r *{{ .Resource.Kind }}Reconciler) SetupWithManager(mgr ctrl.Manager) erro
 		// Uncomment the following line adding a pointer to an instance of the controlled resource as an argument
 		// For().
 		{{- end }}
-		{{- if and (.MultiGroup) (not (isEmptyStr .Resource.Group)) }}
-		Named("{{ lower .Resource.Group }}-{{ lower .Resource.Kind }}").
-		{{- else }}
-		Named("{{ lower .Resource.Kind }}").
-		{{- end }}
+		Named("{{ .ControllerRuntimeName }}").
 		// Run the reconcile when the Deployment of a {{ .Resource.Kind }} changes. Owns finds the {{ .Resource.Kind }} from the
 		// ownerRef of the Deployment.
 		// TODO(user): For each other resource that the controller creates, such as a Service, set its

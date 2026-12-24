@@ -19,6 +19,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,12 +66,14 @@ var _ = Describe("deploy-image event recorder", func() {
 			Expect(string(main)).NotTo(ContainSubstring("GetEventRecorder("))
 
 			controllerDir := filepath.Join(project.Dir, "internal", "controller")
+			recorderName := "captain"
 			if multigroup {
 				controllerDir = filepath.Join(controllerDir, "crew")
+				recorderName = "crew-captain"
 			}
 			controller, err := os.ReadFile(filepath.Join(controllerDir, "captain_controller.go"))
 			Expect(err).NotTo(HaveOccurred())
-			Expect(string(controller)).To(ContainSubstring(`mgr.GetEventRecorder("captain-controller")`))
+			Expect(string(controller)).To(ContainSubstring(fmt.Sprintf("mgr.GetEventRecorder(%q)", recorderName)))
 
 			By("building after go/v4 replaces the controller with --force")
 			Expect(project.CreateAPI("--group", "crew", "--version", "v1", "--kind", "Captain",
