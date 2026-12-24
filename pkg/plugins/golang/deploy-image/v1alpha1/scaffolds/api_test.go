@@ -17,6 +17,7 @@ limitations under the License.
 package scaffolds
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,8 +79,26 @@ var _ = Describe("Types template", func() {
 })
 
 var _ = Describe("Controller template", func() {
-	DescribeTable("should set the event recorder in SetupWithManager",
-		func(multigroup bool, controllerPath string) {
+	It("should shorten only recorder names that exceed the Event limit", func() {
+		res := memcachedResource()
+		res.Group = "crew"
+		res.Kind = "A" + strings.Repeat("a", 57)
+		controller := &controllers.Controller{}
+		controller.Resource = &res
+		controller.MultiGroup = true
+		Expect(controller.RecorderName()).To(Equal("crew-" + strings.ToLower(res.Kind)))
+
+		res.Kind += "b"
+		first := controller.RecorderName()
+		Expect(first).To(HaveLen(63))
+		Expect(first).To(HavePrefix("crew-"))
+		Expect(controller.ControllerRuntimeName()).To(Equal("crew-" + strings.ToLower(res.Kind)))
+		res.Kind = strings.TrimSuffix(res.Kind, "b") + "c"
+		Expect(controller.RecorderName()).NotTo(Equal(first))
+	})
+
+	DescribeTable("should give the event recorder the name of the controller",
+		func(multigroup bool, controllerPath, name string) {
 			res := memcachedResource()
 			cfg := cfgv3.New()
 			Expect(cfg.SetRepository("sigs.k8s.io/kubebuilder/test")).To(Succeed())
@@ -97,12 +116,15 @@ var _ = Describe("Controller template", func() {
 
 			content, err := afero.ReadFile(fs.FS, controllerPath)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(string(content)).To(ContainSubstring(`r.Recorder = mgr.GetEventRecorder("memcached-controller")`))
+			Expect(string(content)).To(And(
+				ContainSubstring(fmt.Sprintf("mgr.GetEventRecorder(%q)", name)),
+				ContainSubstring(fmt.Sprintf("Named(%q)", name)),
+			))
 		},
 		Entry("in a single group project", false,
-			filepath.Join("internal", "controller", "memcached_controller.go")),
+			filepath.Join("internal", "controller", "memcached_controller.go"), "memcached"),
 		Entry("in a multigroup project", true,
-			filepath.Join("internal", "controller", "example.com", "memcached_controller.go")),
+			filepath.Join("internal", "controller", "example.com", "memcached_controller.go"), "example.com-memcached"),
 	)
 })
 
