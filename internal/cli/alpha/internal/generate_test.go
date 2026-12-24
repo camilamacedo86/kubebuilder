@@ -559,15 +559,24 @@ var _ = Describe("generate: get-args-helpers", func() {
 		It("returns correct options", func() {
 			rd := deployimagev1alpha1.ResourceData{}
 			rd.Options.Image = "test-kubebuilder"
+			rd.Options.ControllerName = "captain-backup"
 			rd.Options.ContainerCommand = "echo 'Hello'"
 			rd.Options.ContainerPort = "8000"
 			rd.Options.RunAsUser = fixtureTest
 			opts := getDeployImageOptions(rd)
 			Expect(opts).To(ContainElements("--image=test-kubebuilder",
+				"--controller-name=captain-backup",
 				"--image-container-command=echo 'Hello'",
 				"--image-container-port=8000",
 				"--run-as-user="+fixtureTest,
 				"--plugins=deploy-image.go.kubebuilder.io/v1-alpha"))
+		})
+
+		It("keeps the default name for projects that did not record a controller name", func() {
+			rd := deployimagev1alpha1.ResourceData{}
+			rd.Options.Image = "busybox:1.36"
+			Expect(getDeployImageOptions(rd)).To(ConsistOf(
+				"--image=busybox:1.36", "--plugins=deploy-image.go.kubebuilder.io/v1-alpha"))
 		})
 	})
 

@@ -71,7 +71,10 @@ func (p *createAPISubcommand) UpdateMetadata(cliMeta plugin.CLIMetadata, subcmdM
 
 	Note: In general, it’s recommended to have one controller responsible for managing each API created for the project to properly follow the design goals set by Controller Runtime(https://github.com/kubernetes-sigs/controller-runtime).
 
-	This plugin will work as the common behaviour of the flag --force and will scaffold the API and controller always. It scaffolds each API once: it refuses to run again for an API that it already scaffolded. Use core types or external APIs is not officially support by default with.
+	This plugin always scaffolds the API and controller, overwriting existing files as --force does.
+	It scaffolds each API version once. To reuse the controller across versions, add the next
+	version with --plugins=go/v4 --controller=false. Only one controller should manage each Deployment.
+	Core types and external APIs are not supported.
 `
 	//nolint:lll
 	subcmdMeta.Examples = fmt.Sprintf(`  # Create a Memcached API with Group: example.com, Version: v1alpha1, Kind: Memcached and a
@@ -133,6 +136,9 @@ func (p *createAPISubcommand) BindFlags(fs *pflag.FlagSet) {
 
 	fs.StringVar(&p.options.Plural, "plural", "",
 		"Resource irregular plural form (e.g., 'people' for 'Person'); auto-detected if not provided")
+
+	fs.StringVar(&p.options.ControllerName, "controller-name", "",
+		"Name of the controller to scaffold (e.g., frigate-controller); defaults to the lowercase kind if unset")
 }
 
 func (p *createAPISubcommand) InjectConfig(c config.Config) error {
@@ -159,6 +165,13 @@ func (p *createAPISubcommand) InjectResource(res *resource.Resource) error {
 	p.options.DoAPI = true
 	p.options.DoController = true
 	p.options.Namespaced = true
+
+	// UpdateResource cannot report an invalid controller name, so validate it first.
+	if p.options.ControllerName != "" {
+		if err := (resource.Controller{Name: p.options.ControllerName}).Validate(); err != nil {
+			return fmt.Errorf("invalid '--controller-name': %w", err)
+		}
+	}
 
 	p.options.UpdateResource(p.resource, p.config)
 
@@ -318,6 +331,7 @@ func (p *createAPISubcommand) Scaffold(fs machinery.Filesystem) error {
 
 	configDataOptions := options{
 		Image:            p.image,
+		ControllerName:   p.options.ControllerName,
 		ContainerCommand: p.imageContainerCommand,
 		ContainerPort:    p.imageContainerPort,
 		RunAsUser:        p.runAsUser,

@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -97,4 +98,75 @@ var _ = Describe("deploy-image event recorder", func() {
 		Entry("when a controller name ends with the Deploy Image kind", "crew", "NightlyCaptain", false),
 		Entry("when another controller package has the same kind", "fleet", "Captain", true),
 	)
+
+	DescribeTable("should scaffold the controller under a custom name",
+		func(plugins string, extraArgs ...string) {
+			Expect(project.Init("--domain", "example.com", "--repo", "example.com/crew")).To(Succeed())
+			args := strings.Fields("--group crew --version v1 --kind Captain --image=busybox:1.36 " +
+				"--controller-name captain-backup --make=false --manifests=false --plugins=" + plugins)
+			Expect(project.CreateAPI(append(args, extraArgs...)...)).To(Succeed())
+
+			By("building the project, which also vets its tests")
+			Expect(project.Make("build")).To(Succeed())
+
+			controllerDir := filepath.Join(project.Dir, "internal", "controller")
+			Expect(filepath.Join(controllerDir, "captain_controller.go")).NotTo(BeAnExistingFile())
+			tests, err := filepath.Glob(filepath.Join(controllerDir, "*_controller_test.go"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(tests).To(ConsistOf(filepath.Join(controllerDir, "captain_backup_controller_test.go")))
+			test, err := os.ReadFile(tests[0])
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(test)).To(And(
+				ContainSubstring("&CaptainBackupReconciler{"),
+				ContainSubstring("should create a Deployment that runs the Operand image"),
+				ContainSubstring("should run the finalizer operations"),
+			))
+
+			controller, err := os.ReadFile(filepath.Join(controllerDir, "captain_backup_controller.go"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(controller)).To(And(
+				ContainSubstring("type CaptainBackupReconciler struct"),
+				ContainSubstring(`mgr.GetEventRecorder("captain-backup")`),
+				ContainSubstring(`Named("captain-backup")`),
+			))
+		},
+		Entry("when the plugin runs alone", "deploy-image/v1-alpha"),
+		Entry("when go/v4 runs first in the chain", "go/v4,deploy-image/v1-alpha", "--resource", "--controller"),
+	)
+
+	It("should keep the complete Deploy Image tests for each version of a kind", func() {
+		Expect(project.Init("--domain", "example.com", "--repo", "example.com/crew")).To(Succeed())
+		args := strings.Fields("--group crew --kind Captain --image=busybox:1.36 " +
+			"--plugins=deploy-image/v1-alpha --make=false --manifests=false")
+		Expect(project.CreateAPI(append(args, "--version=v1")...)).To(Succeed())
+		dir := filepath.Join(project.Dir, "internal", "controller")
+		first := filepath.Join(dir, "captain_controller_test.go")
+		second := filepath.Join(dir, "captain_v2_controller_test.go")
+		original, err := os.ReadFile(first)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("requiring a distinct controller name, as go/v4 does")
+		Expect(project.CreateAPI(append(args, "--version=v2")...)).To(MatchError(ContainSubstring("conflicts with controller")))
+		Expect(project.CreateAPI(append(args, "--version=v2", "--controller-name=captain-v2")...)).To(Succeed())
+		Expect(pluginutil.InsertCode(filepath.Join(project.Dir, "api", "v1", "captain_types.go"),
+			"// +kubebuilder:object:root=true", "\n// +kubebuilder:storageversion")).To(Succeed())
+		Expect(project.Make("build")).To(Succeed())
+
+		By("keeping one test file per controller and both APIs in the shared test suite")
+		tests, err := filepath.Glob(filepath.Join(dir, "*_controller_test.go"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tests).To(ConsistOf(first, second))
+		Expect(os.ReadFile(first)).To(Equal(original))
+		suite, err := os.ReadFile(filepath.Join(dir, "suite_test.go"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(suite)).To(And(ContainSubstring("crewv1.AddToScheme"), ContainSubstring("crewv2.AddToScheme")))
+		named, err := os.ReadFile(second)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(named)).To(ContainSubstring("&CaptainV2Reconciler{"))
+		specs := regexp.MustCompile(`(?:It|DescribeTable|Entry)\("[^"]+"`)
+		expected := specs.FindAllString(string(original), -1)
+		Expect(expected).NotTo(BeEmpty())
+		replayed := strings.ReplaceAll(string(named), "CAPTAIN_V2_IMAGE", "CAPTAIN_IMAGE")
+		Expect(specs.FindAllString(replayed, -1)).To(Equal(expected))
+	})
 })

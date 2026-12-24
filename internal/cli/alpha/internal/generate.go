@@ -583,6 +583,9 @@ func getDeployImageOptions(resourceData deployimagev1alpha1.ResourceData) []stri
 	if resourceData.Options.Image != "" {
 		args = append(args, fmt.Sprintf("--image=%s", resourceData.Options.Image))
 	}
+	if resourceData.Options.ControllerName != "" {
+		args = append(args, "--controller-name="+resourceData.Options.ControllerName)
+	}
 	if resourceData.Options.ContainerCommand != "" {
 		args = append(args, fmt.Sprintf("--image-container-command=%s", resourceData.Options.ContainerCommand))
 	}

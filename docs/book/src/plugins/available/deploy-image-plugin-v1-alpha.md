@@ -79,6 +79,20 @@ export MEMCACHED_IMAGE="memcached:1.4.36-alpine"
 
 </aside>
 
+## Controller names
+
+The controller and its event recorder use the lowercase kind by default.
+Use `--controller-name memcached-backup` to choose a different name.
+The manager then reads the image from `MEMCACHED_BACKUP_IMAGE`.
+
+In multigroup projects, Kubebuilder prefixes the controller name with the group.
+For example, the `crew` group uses `crew-memcached-backup` and `CREW_MEMCACHED_BACKUP_IMAGE`.
+The event recorder shortens names longer than 63 characters.
+
+[API versions][multiversion] share the same objects. To reuse the controller, add the next
+version with `--plugins=go/v4 --controller=false`. If you need separate controllers,
+give each a unique name and make sure only one manages each Deployment.
+
 ## Subcommands
 
 The `deploy-image` plugin includes the following subcommand:
@@ -108,3 +122,4 @@ files are affected, in addition to the existing Kubebuilder scaffolding:
 [envtest]: ./../../reference/envtest.md
 [quick-start]: ./../../quick-start.md
 [create-apis]: ../../cronjob-tutorial/new-api.md
+[multiversion]: ../../multiversion-tutorial/tutorial.md
