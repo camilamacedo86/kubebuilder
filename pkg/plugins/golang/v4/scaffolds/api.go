@@ -100,10 +100,13 @@ func (s *apiScaffolder) Scaffold() error {
 	// Keep track of these values before the update
 	doAPI := s.resource.HasAPI()
 	doController := s.resource.HasController()
+	// A controller added with --resource=false can still test an API already in the project.
+	hasAPI := doAPI
 	// True when --force re-runs an API that already uses SSA
 	hadSSA := false
 	if res, err := s.config.GetResource(s.resource.GVK); err == nil {
 		hadSSA = res.API != nil && res.API.SSA
+		hasAPI = hasAPI || res.HasAPI()
 	}
 
 	if err := s.config.UpdateResource(s.resource); err != nil {
@@ -149,7 +152,7 @@ func (s *apiScaffolder) Scaffold() error {
 				Force:                    s.force,
 				ControllerName:           s.controllerName(),
 			},
-			&controllers.ControllerTest{Force: s.force, DoAPI: doAPI},
+			&controllers.ControllerTest{Force: s.force, DoAPI: hasAPI, ControllerName: s.controllerName()},
 		); err != nil {
 			return fmt.Errorf("error scaffolding controller: %w", err)
 		}

@@ -19,8 +19,10 @@ package controllers
 import (
 	log "log/slog"
 	"path/filepath"
+	"strings"
 
 	"sigs.k8s.io/kubebuilder/v4/pkg/machinery"
+	"sigs.k8s.io/kubebuilder/v4/pkg/model/resource"
 )
 
 var _ machinery.Template = &ControllerTest{}
@@ -37,15 +39,33 @@ type ControllerTest struct {
 	Force bool
 
 	DoAPI bool
+
+	// ControllerName is the name of the controller under test, empty for the default one
+	ControllerName string
+}
+
+// ReconcilerName returns the name of the reconciler struct under test.
+func (f *ControllerTest) ReconcilerName() string {
+	return resource.NormalizeReconcilerName(f.ControllerName, f.Resource.Kind)
+}
+
+// ControllerIdentifier distinguishes the tests of controllers for the same kind.
+func (f *ControllerTest) ControllerIdentifier() string {
+	return strings.TrimSuffix(f.ReconcilerName(), "Reconciler")
 }
 
 // SetTemplateDefaults implements machinery.Template
 func (f *ControllerTest) SetTemplateDefaults() error {
 	if f.Path == "" {
+		fileName := "%[kind]_controller_test.go"
+		if f.ControllerName != "" {
+			fileName = resource.NormalizeFileName(f.ControllerName) + "_controller_test.go"
+		}
+
 		if f.MultiGroup && f.Resource.Group != "" {
-			f.Path = filepath.Join("internal", "controller", "%[group]", "%[kind]_controller_test.go")
+			f.Path = filepath.Join("internal", "controller", "%[group]", fileName)
 		} else {
-			f.Path = filepath.Join("internal", "controller", "%[kind]_controller_test.go")
+			f.Path = filepath.Join("internal", "controller", fileName)
 		}
 	}
 
@@ -88,7 +108,7 @@ import (
 	{{- end }}
 )
 
-var _ = Describe("{{ .Resource.Kind }} Controller", func() {
+var _ = Describe("{{ .ControllerIdentifier }} Controller", func() {
 	Context("When reconciling a resource", func() {
 		{{ if .DoAPI -}}
 		const (
@@ -137,7 +157,7 @@ var _ = Describe("{{ .Resource.Kind }} Controller", func() {
 		It("should successfully reconcile the resource", func() {
 			{{ if .DoAPI -}}
 			By("Reconciling the created resource")
-			controllerReconciler := &{{ .Resource.Kind }}Reconciler{
+			controllerReconciler := &{{ .ReconcilerName }}{
 				Client: k8sClient,
 				Scheme: k8sClient.Scheme(),
 			}

@@ -93,6 +93,12 @@ var _ = Describe("a controller recorded in a legacy PROJECT file", func() {
 			Expect(kbc.CreateAPI("--group", kbc.Group, "--version", kbc.Version, "--kind", kbc.Kind,
 				"--resource=false", "--controller", "--controller-name", kind+"-backup", "--make=false")).To(Succeed())
 			Expect(filepath.Join(controllerDir, kind+"_backup_controller.go")).To(BeAnExistingFile())
+			test, err := os.ReadFile(filepath.Join(controllerDir, kind+"_backup_controller_test.go"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(test)).To(And(
+				ContainSubstring("&"+kbc.Kind+"BackupReconciler{"),
+				ContainSubstring(".Reconcile("),
+			))
 			Expect(kbc.Make("build")).To(Succeed())
 		},
 		Entry("in a single-group project", false),
