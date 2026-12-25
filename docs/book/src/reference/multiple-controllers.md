@@ -132,6 +132,7 @@ reconcilers before saving the file again.
 
 **"controller with name ... already exists"**: Controller already exists for this resource. Use a different name.
 To scaffold the default controller again, run the request without `--controller-name` and with `--force`.
+`--force` also replaces `suite_test.go` and registers the APIs for all controllers in the same package.
 
 **"resource already has controllers defined"**: An unnamed request with
 `--resource=false` asks for the default controller, which is only added along

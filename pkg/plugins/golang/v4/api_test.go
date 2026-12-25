@@ -1134,6 +1134,74 @@ repo: github.com/example/test
 		)
 	})
 
+	Context("when rebuilding a controller test suite with --force", func() {
+		It("should register each controller API package once", func() {
+			writeProject()
+			Expect(createAPI(crewGroup, "v1", captainKind)).To(Succeed())
+			Expect(createAPI(crewGroup, "v1", admiralKind)).To(Succeed())
+			Expect(createAPI(crewGroup, "v3", firstMateKind, "--controller=false")).To(Succeed())
+			suitePath := filepath.Join("internal", "controller", "suite_test.go")
+			const customSetup = "func setupFixtures() {}"
+			customized := files()[suitePath] + "\n" + customSetup + "\n"
+			Expect(afero.WriteFile(fs.FS, suitePath, []byte(customized), 0o644)).To(Succeed())
+
+			Expect(createAPI(crewGroup, "v2", "Sailor")).To(Succeed())
+			Expect(files()[suitePath]).To(ContainSubstring(customSetup))
+
+			Expect(createAPI(crewGroup, "v2", "Sailor", "--force")).To(Succeed())
+			suite := files()[suitePath]
+			Expect(suite).NotTo(ContainSubstring(customSetup))
+			Expect(strings.Count(suite, "crewv1.AddToScheme")).To(Equal(1))
+			Expect(strings.Count(suite, "crewv2.AddToScheme")).To(Equal(1))
+			Expect(suite).NotTo(ContainSubstring("crewv3.AddToScheme"))
+		})
+
+		It("should register a project API that shares a group and version with a built-in API", func() {
+			writeProject(fmt.Sprintf(resourceTemplate, legacy, "apps", captainKind, "", "v1"))
+			Expect(createAPI("apps", "v1", "Deployment", noAPIFlag, "--force")).To(Succeed())
+
+			suitePath := filepath.Join("internal", "controller", "suite_test.go")
+			suite := files()[suitePath]
+			Expect(suite).To(ContainSubstring("ErrorIfCRDPathMissing: true,"))
+			Expect(suite).To(ContainSubstring(`appsv1 "github.com/example/test/api/v1"`))
+			Expect(suite).NotTo(ContainSubstring("k8s.io/api/apps/v1"))
+			Expect(strings.Count(suite, "appsv1.AddToScheme")).To(Equal(1))
+
+			Expect(createAPI("apps", "v1", "StatefulSet", noAPIFlag)).To(Succeed())
+			Expect(files()[suitePath]).To(Equal(suite))
+		})
+
+		It("should keep distinct imports for external APIs with the same group and version", func() {
+			writeProject()
+			Expect(createAPI(crewGroup, "v1", captainKind, noAPIFlag,
+				"--external-api-domain", "one.io", "--external-api-path", "example.com/one/v1")).To(Succeed())
+			Expect(createAPI(crewGroup, "v1", admiralKind, noAPIFlag,
+				"--external-api-domain", "two.io", "--external-api-path", "example.com/two/v1", "--force")).To(Succeed())
+
+			suitePath := filepath.Join("internal", "controller", "suite_test.go")
+			suite := files()[suitePath]
+			Expect(suite).To(ContainSubstring(`crewv1 "example.com/one/v1"`))
+			Expect(suite).To(ContainSubstring(`crewv12 "example.com/two/v1"`))
+			Expect(suite).To(ContainSubstring("crewv12.AddToScheme"))
+
+			Expect(createAPI(crewGroup, "v1", firstMateKind, noAPIFlag,
+				"--external-api-domain", "two.io", "--external-api-path", "example.com/two/v1")).To(Succeed())
+			Expect(files()[suitePath]).To(Equal(suite))
+		})
+
+		It("should only register APIs from the same controller package", func() {
+			multiGroup = true
+			writeProject()
+			Expect(createAPI(crewGroup, "v1", captainKind)).To(Succeed())
+			Expect(createAPI(shipGroup, "v1", frigateKind)).To(Succeed())
+			Expect(createAPI(shipGroup, "v1", frigateKind, "--force")).To(Succeed())
+
+			suite := files()[filepath.Join("internal", "controller", shipGroup, "suite_test.go")]
+			Expect(suite).To(ContainSubstring("shipv1.AddToScheme"))
+			Expect(suite).NotTo(ContainSubstring("crewv1.AddToScheme"))
+		})
+	})
+
 	Context("in a project that records controllers by name", func() {
 		DescribeTable("should record the controller it scaffolds",
 			func(multi bool, args, recorded []string) {

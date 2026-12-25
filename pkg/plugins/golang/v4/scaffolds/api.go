@@ -141,8 +141,12 @@ func (s *apiScaffolder) Scaffold() error {
 	}
 
 	if doController {
+		resources, err := s.config.GetResources()
+		if err != nil {
+			return fmt.Errorf("error loading controller resources: %w", err)
+		}
 		if err := scaffold.Execute(
-			&controllers.SuiteTest{Force: s.force},
+			&controllers.SuiteTest{Force: s.force, Resources: resources},
 			&controllers.Controller{
 				ControllerRuntimeVersion: ControllerRuntimeVersion,
 				Force:                    s.force,
