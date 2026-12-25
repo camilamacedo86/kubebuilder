@@ -32,11 +32,22 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	examplecomv1alpha1 "sigs.k8s.io/kubebuilder/testdata/project-v4-with-plugins/api/v1alpha1"
 )
+
+// Use the configured port when a test creates a Memcached without one.
+func init() {
+	scheme.Scheme.AddTypeDefaultingFunc(&examplecomv1alpha1.Memcached{}, func(obj any) {
+		instance := obj.(*examplecomv1alpha1.Memcached)
+		if instance.Spec.ContainerPort == 0 {
+			instance.Spec.ContainerPort = 11211
+		}
+	})
+}
 
 // These specs call Reconcile against a real API server started by envtest (see suite_test.go),
 // and check the Deployment and the conditions of the Memcached. envtest has no Deployment controller

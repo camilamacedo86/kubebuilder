@@ -82,6 +82,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	{{ if .Port -}}
+	"k8s.io/client-go/kubernetes/scheme"
+	{{ end -}}
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -90,6 +93,18 @@ import (
 	{{- end }}
 )
 
+{{ if .Port -}}
+// Use the configured port when a test creates a {{ .Resource.Kind }} without one.
+func init() {
+	scheme.Scheme.AddTypeDefaultingFunc(&{{ .Resource.ImportAlias }}.{{ .Resource.Kind }}{}, func(obj any) {
+		instance := obj.(*{{ .Resource.ImportAlias }}.{{ .Resource.Kind }})
+		if instance.Spec.ContainerPort == 0 {
+			instance.Spec.ContainerPort = {{ .Port }}
+		}
+	})
+}
+
+{{ end -}}
 // These specs call Reconcile against a real API server started by envtest (see suite_test.go),
 // and check the Deployment and the conditions of the {{ .Resource.Kind }}. envtest has no Deployment controller
 // and no garbage collector: the specs set the Deployment status themselves, and the specs of a

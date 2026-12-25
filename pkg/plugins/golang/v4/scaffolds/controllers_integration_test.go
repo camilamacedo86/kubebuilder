@@ -148,7 +148,8 @@ var _ = Describe("controller scaffolding", func() {
 		Expect(kbc.CreateAPI("--plugins", "go/v4,deploy-image/v1-alpha",
 			"--group", kbc.Group, "--version", kbc.Version, "--kind", kbc.Kind,
 			"--resource", "--controller", "--controller-name", kind+"-backup",
-			"--image", "busybox:1.36", "--make=false", "--manifests=false")).To(Succeed())
+			"--image", "busybox:1.36", "--image-container-port", "11211",
+			"--make=false", "--manifests=false")).To(Succeed())
 
 		By("recording both controllers")
 		store := yaml.New(machinery.Filesystem{FS: afero.NewOsFs()})
@@ -164,6 +165,11 @@ var _ = Describe("controller scaffolding", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(string(mainContent)).To(ContainSubstring("controller." + kbc.Kind + "BackupReconciler{"))
 		Expect(string(mainContent)).To(ContainSubstring("controller." + kbc.Kind + "Reconciler{"))
+
+		By("creating the resource with the required container port in both controller tests")
+		backupTest := filepath.Join(controllerDir, kind+"_backup_controller_test.go")
+		Expect(os.ReadFile(backupTest)).To(ContainSubstring("&" + kbc.Kind + "BackupReconciler{"))
+		Expect(kbc.Make("test")).To(Succeed())
 	})
 })
 

@@ -55,6 +55,7 @@ var _ = Describe("Cruiser Controller", func() {
 			if namespaced {
 				resource.Namespace = resourceNamespace
 			}
+			k8sClient.Scheme().Default(resource)
 			Expect(k8sClient.Create(ctx, resource)).To(Succeed())
 			typeNamespacedName = types.NamespacedName{Name: resource.Name, Namespace: resource.Namespace}
 
