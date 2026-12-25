@@ -12,7 +12,7 @@ check of the `gocritic` linter, which is configured in [`.golangci.yml`](../../.
 
 | Rule | What it reports |
 |---|---|
-| `testBuildsKubebuilder` | A test that builds a binary itself, with `go build`, `go install`, `go run` or `gexec.Build`. |
+| `testBuildsKubebuilder` | A test that builds Kubebuilder with `go build`, `go install`, `go run` or `gexec.Build`. |
 | `testFindsKubebuilder` | A test that looks up the `kubebuilder` binary with `exec.LookPath`. |
 | `testRunsKubebuilderByName` | A test that runs the `kubebuilder` binary by a name of its own, such as `exec.Command("kubebuilder", ...)`. |
 | `testRunsKubebuilderDirectly` | A test that runs the `kubebuilder` binary right where it builds the command, such as `exec.Command(util.KubebuilderBinName, "init").Run()`, instead of through the test context's `Run` method. |
@@ -58,9 +58,17 @@ cmd := exec.Command(kbc.BinaryName, "alpha", "generate")
 output, err := kbc.Run(cmd)
 ```
 
-The rules read one expression at a time. They cannot follow a command that a
-test stores in a variable and runs later with `cmd.Run()`, so reviewers still
-check that tests run the binary through the test context.
+Tests can build other programs. Specify the helper's package path because the
+rule treats paths such as `../..` as references to the Kubebuilder checkout.
+
+```go
+build := exec.Command("go", "build", "-o", binary, "./testdata/helper")
+```
+
+The rules read one expression at a time. They cannot see a later change to
+`cmd.Dir` or follow a command that a test stores in a variable and runs later
+with `cmd.Run()`. Reviewers still check that tests run Kubebuilder through the
+test context.
 
 ## Run the rules
 
@@ -79,25 +87,6 @@ After you edit the rules, clear the cache before you run them:
 ```shell
 ./bin/golangci-lint cache clean
 ```
-
-## Skip a line
-
-Every rule reports through the `gocritic` linter, and the message starts with
-the rule name, for example:
-
-```text
-pkg/cli/cli_test.go:42:12: ruleguard: testFindsKubebuilder: tests that depend on the Kubebuilder binary should get it from utils.NewTestContext(...) (gocritic)
-```
-
-When a test really needs a different binary, such as a released version,
-skip that line with a `nolint` comment that says why:
-
-```go
-binary, err := exec.LookPath(releasedBinary) //nolint:gocritic // runs a released kubebuilder to test the upgrade
-```
-
-The comment skips every project rule on that line, because golangci-lint
-skips findings per linter, not per rule. Keep the reason short and specific.
 
 ## Add a rule
 

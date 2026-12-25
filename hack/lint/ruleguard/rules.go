@@ -25,11 +25,9 @@ import "github.com/quasilyte/go-ruleguard/dsl"
 
 // Each rule below reports through golangci-lint's gocritic linter, and its
 // message starts with the rule name. See README.md in this directory for how
-// to run, skip and add rules.
+// to run and add rules.
 
-// testBuildsKubebuilder reports a test that builds a binary itself, with
-// go build, go install, go run or gexec.Build. A test that really builds
-// another program skips the line with a nolint comment that says why.
+// testBuildsKubebuilder reports tests that build Kubebuilder themselves.
 //
 //doc:summary Tests use the kubebuilder binary that make install puts on PATH, not one they build
 //doc:tags    kubebuilder test
@@ -38,17 +36,42 @@ import "github.com/quasilyte/go-ruleguard/dsl"
 func testBuildsKubebuilder(m dsl.Matcher) {
 	// gexec is not in the standard library, so ruleguard needs its path.
 	m.Import("github.com/onsi/gomega/gexec")
+
+	const message = `testBuildsKubebuilder: use utils.NewTestContext(util.KubebuilderBinName, "GO111MODULE=on") instead of building Kubebuilder in a test`
+	const rootPackage = `^sigs\.k8s\.io/kubebuilder/v[0-9]+(_test)?$`
+
+	// Without a package argument, Go builds the current package.
 	m.Match(
-		`exec.Command("go", "build", $*_)`,
-		`exec.Command("go", "install", $*_)`,
-		`exec.Command("go", "run", $*_)`,
-		`exec.CommandContext($_, "go", "build", $*_)`,
-		`exec.CommandContext($_, "go", "install", $*_)`,
-		`exec.CommandContext($_, "go", "run", $*_)`,
-		`gexec.Build($*_)`,
+		`exec.Command("go", "build")`,
+		`exec.Command("go", "build", "-o", $_)`,
+		`exec.Command("go", "install")`,
+		`exec.CommandContext($_, "go", "build")`,
+		`exec.CommandContext($_, "go", "build", "-o", $_)`,
+		`exec.CommandContext($_, "go", "install")`,
 	).
-		Where(m.File().Name.Matches(`_test\.go$`)).
-		Report(`testBuildsKubebuilder: tests that depend on the Kubebuilder binary should use utils.NewTestContext(util.KubebuilderBinName, "GO111MODULE=on") instead of building a binary; for another program, skip the line with a nolint comment that says why`)
+		Where(m.File().Name.Matches(`_test\.go$`) && m.File().PkgPath.Matches(rootPackage)).
+		Report(message)
+
+	// Match the build target, ignoring the output filename and arguments
+	// passed to a program by go run. Go strings can use quotes or backticks.
+	const module = `^["\x60](sigs\.k8s\.io/)?kubebuilder(/v[0-9]+)?(@[^"]+)?["\x60]$`
+	const currentDir = `^["\x60](\./?|(\./)?main\.go)["\x60]$`
+	const parentDir = `^["\x60](\./)?\.\.(/\.\.)*(/main\.go|/)?["\x60]$`
+	const identifier = `^[A-Za-z0-9_.]*[Kk]ubebuilder[A-Za-z0-9_]*$`
+	m.Match(
+		`exec.Command("go", "build", $*_, $target)`,
+		`exec.Command("go", "install", $*_, $target)`,
+		`exec.Command("go", "run", $target, $*_)`,
+		`exec.CommandContext($_, "go", "build", $*_, $target)`,
+		`exec.CommandContext($_, "go", "install", $*_, $target)`,
+		`exec.CommandContext($_, "go", "run", $target, $*_)`,
+		`gexec.Build($target, $*_)`,
+	).
+		Where(m.File().Name.Matches(`_test\.go$`) &&
+			(m["target"].Text.Matches(module) || m["target"].Text.Matches(identifier) ||
+				m["target"].Text.Matches(parentDir) ||
+				(m.File().PkgPath.Matches(rootPackage) && m["target"].Text.Matches(currentDir)))).
+		Report(message)
 }
 
 // testFindsKubebuilder reports a test that looks up the Kubebuilder binary
