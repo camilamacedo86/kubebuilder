@@ -54,8 +54,7 @@ func (c fixedClock) Now() time.Time { return c.now }
 
 const suiteTestAddSchema = `
 	/*
-		The CronJob Kind is added to the runtime scheme used by the test environment.
-		This ensures that the CronJob API is registered with the scheme, allowing the test controller to recognize and interact with CronJob resources.
+		Register the CronJob API with the scheme that the test client and manager use.
 	*/
 	err = batchv1.AddToScheme(scheme.Scheme)
 	Expect(err).NotTo(HaveOccurred())

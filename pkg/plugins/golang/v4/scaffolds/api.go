@@ -141,8 +141,9 @@ func (s *apiScaffolder) Scaffold() error {
 	}
 
 	if doController {
+		suite := &controllers.SuiteTest{Force: s.force}
 		if err := scaffold.Execute(
-			&controllers.SuiteTest{Force: s.force},
+			suite,
 			&controllers.Controller{
 				ControllerRuntimeVersion: ControllerRuntimeVersion,
 				Force:                    s.force,
@@ -151,6 +152,9 @@ func (s *apiScaffolder) Scaffold() error {
 			&controllers.ControllerTest{Force: s.force, DoAPI: doAPI},
 		); err != nil {
 			return fmt.Errorf("error scaffolding controller: %w", err)
+		}
+		if err := s.updateControllerEnvtest(suite); err != nil {
+			return err
 		}
 	}
 
@@ -164,6 +168,27 @@ func (s *apiScaffolder) Scaffold() error {
 		return fmt.Errorf("error updating cmd/main.go: %w", err)
 	}
 
+	return nil
+}
+
+// Older controller suites share the client scheme with envtest. Registering
+// a second API version can then enable conversion without a webhook server.
+func (s *apiScaffolder) updateControllerEnvtest(suite *controllers.SuiteTest) error {
+	if s.force {
+		return nil
+	}
+	resources, err := s.config.GetResources()
+	if err != nil {
+		return fmt.Errorf("error loading controller resources: %w", err)
+	}
+	for _, res := range resources {
+		if res.HasConversionWebhook() && res.QualifiedGroup() == s.resource.QualifiedGroup() {
+			if err := suite.UpdateEnvtestScheme(s.fs.FS); err != nil {
+				return fmt.Errorf("error updating %s: %w", suite.Path, err)
+			}
+			break
+		}
+	}
 	return nil
 }
 

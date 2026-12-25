@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/kubebuilder/v4/pkg/model/resource"
 	"sigs.k8s.io/kubebuilder/v4/pkg/plugins/golang/v4/scaffolds/internal/templates/api"
 	"sigs.k8s.io/kubebuilder/v4/pkg/plugins/golang/v4/scaffolds/internal/templates/cmd"
+	"sigs.k8s.io/kubebuilder/v4/pkg/plugins/golang/v4/scaffolds/internal/templates/controllers"
 	"sigs.k8s.io/kubebuilder/v4/pkg/plugins/golang/v4/scaffolds/internal/templates/hack"
 )
 
@@ -216,6 +217,32 @@ var _ = Describe("controller scaffolding for library consumers", func() {
 			filepath.Join("internal", "controller", "firstmate_controller.go"), "firstmate"),
 		Entry("in a multigroup project", true,
 			filepath.Join("internal", "controller", "crew", "firstmate_controller.go"), "crew-firstmate"),
+	)
+})
+
+var _ = Describe("controller suite upgrades", func() {
+	DescribeTable("should keep custom envtest settings",
+		func(setting string) {
+			fs := machinery.Filesystem{FS: afero.NewMemMapFs()}
+			res := ssaTestResource("Captain", false)
+			res.Webhooks = &resource.Webhooks{Conversion: true}
+			suite := &controllers.SuiteTest{}
+			cfg := newSSATestConfig(res)
+			Expect(machinery.NewScaffold(fs, machinery.WithConfig(cfg), machinery.WithResource(&res)).
+				Execute(suite)).To(Succeed())
+			data, err := afero.ReadFile(fs.FS, suite.Path)
+			Expect(err).NotTo(HaveOccurred())
+			original := strings.Replace(string(data), "\t\"k8s.io/apimachinery/pkg/runtime\"\n", "", 1)
+			custom := strings.Replace(original, "Scheme:                runtime.NewScheme(),", setting, 1)
+			Expect(custom).To(ContainSubstring(setting))
+			Expect(afero.WriteFile(fs.FS, suite.Path, []byte(custom), 0o644)).To(Succeed())
+
+			s := &apiScaffolder{config: cfg, resource: res, fs: fs}
+			Expect(s.updateControllerEnvtest(suite)).To(Succeed())
+			Expect(afero.ReadFile(fs.FS, suite.Path)).To(Equal([]byte(custom)))
+		},
+		Entry("with a custom scheme", "Scheme:                scheme.Scheme,"),
+		Entry("with a webhook server", "WebhookInstallOptions: envtest.WebhookInstallOptions{},"),
 	)
 })
 

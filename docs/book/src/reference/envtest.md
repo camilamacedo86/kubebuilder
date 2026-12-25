@@ -118,6 +118,18 @@ Ie,
 
 You can use environment variables and/or flags to specify the `kubectl`,`api-server` and `etcd` setup within your integration tests.
 
+### Testing controllers for APIs with conversion webhooks
+
+When you register multiple API versions, envtest can configure a conversion webhook.
+If your controller suite does not run a webhook server, requests to the non-storage
+version can fail with `connection refused`.
+
+In an existing `internal/controller/suite_test.go`, import
+`k8s.io/apimachinery/pkg/runtime` and add `Scheme: runtime.NewScheme(),` to the
+`envtest.Environment` initializer. Keep the registered API types in the scheme
+you pass to `client.New`. In a multigroup project, update the suite in the group's
+controller directory.
+
 ### Environment variables
 
 | Variable name | Type | When to use |

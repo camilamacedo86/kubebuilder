@@ -20,6 +20,9 @@ import (
 	"fmt"
 	log "log/slog"
 	"path/filepath"
+	"strings"
+
+	"github.com/spf13/afero"
 
 	"sigs.k8s.io/kubebuilder/v4/pkg/machinery"
 )
@@ -64,9 +67,9 @@ func (f *SuiteTest) SetTemplateDefaults() error {
 
 	// If is multigroup the path needs to be ../../ since it has
 	// the group dir.
-	f.CRDDirectoryRelativePath = `"..",".."`
+	f.CRDDirectoryRelativePath = `"..", ".."`
 	if f.MultiGroup && f.Resource.Group != "" {
-		f.CRDDirectoryRelativePath = `"..", "..",".."`
+		f.CRDDirectoryRelativePath = `"..", "..", ".."`
 	}
 
 	if f.Force {
@@ -125,6 +128,40 @@ func (f *SuiteTest) GetCodeFragments() machinery.CodeFragmentsMap {
 	return fragments
 }
 
+// UpdateEnvtestScheme updates only the original envtest initializer in an existing suite.
+func (f *SuiteTest) UpdateEnvtestScheme(fs afero.Fs) error {
+	data, err := afero.ReadFile(fs, f.Path)
+	if err != nil {
+		return fmt.Errorf("failed to read the controller suite: %w", err)
+	}
+	content := string(data)
+	const clientImport = "\n\t\"k8s.io/client-go/kubernetes/scheme\"\n"
+	if !strings.Contains(content, clientImport) || strings.Contains(content, `"k8s.io/apimachinery/pkg/runtime"`) ||
+		strings.Contains(content, `"runtime"`) || strings.Contains(content, "testEnv.Scheme") ||
+		strings.Contains(content, "WebhookInstallOptions") || strings.Contains(content, "CRDInstallOptions") {
+		return nil
+	}
+
+	const initializer = `	testEnv = &envtest.Environment{
+		CRDDirectoryPaths:     []string{filepath.Join(%s, "config", "crd", "bases")},
+		ErrorIfCRDPathMissing: %t,
+	}`
+	for _, required := range []bool{true, false} {
+		old := fmt.Sprintf(initializer, f.CRDDirectoryRelativePath, required)
+		if !strings.Contains(content, old) {
+			continue
+		}
+		updated := strings.Replace(old, "{\n", "{\n\t\tScheme:                runtime.NewScheme(),\n", 1)
+		content = strings.Replace(content, old, updated, 1)
+		content = strings.Replace(content, clientImport, "\n\t\"k8s.io/apimachinery/pkg/runtime\""+clientImport, 1)
+		if err := afero.WriteFile(fs, f.Path, []byte(content), 0o644); err != nil {
+			return fmt.Errorf("failed to write the controller suite: %w", err)
+		}
+		break
+	}
+	return nil
+}
+
 const controllerSuiteTestTemplate = `{{ .Boilerplate }}
 
 {{if and .MultiGroup .Resource.Group }}
@@ -142,6 +179,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -178,6 +216,7 @@ var _ = BeforeSuite(func() {
 
 	By("bootstrapping test environment")
 	testEnv = &envtest.Environment{
+		Scheme:                runtime.NewScheme(),
 		CRDDirectoryPaths:     []string{filepath.Join({{ .CRDDirectoryRelativePath }}, "config", "crd", "bases")},
 		ErrorIfCRDPathMissing: {{ .Resource.HasAPI }},
 	}

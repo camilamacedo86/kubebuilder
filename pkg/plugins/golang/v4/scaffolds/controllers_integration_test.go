@@ -36,7 +36,7 @@ import (
 	"sigs.k8s.io/kubebuilder/v4/test/e2e/utils"
 )
 
-var _ = Describe("a controller recorded in a legacy PROJECT file", func() {
+var _ = Describe("controller scaffolding", func() {
 	var kbc *utils.TestContext
 
 	BeforeEach(func() {
@@ -51,7 +51,7 @@ var _ = Describe("a controller recorded in a legacy PROJECT file", func() {
 		kbc.Destroy()
 	})
 
-	DescribeTable("should be migrated on save, refuse a colliding controller and build with a new one",
+	DescribeTable("should migrate a legacy controller on save, refuse a colliding controller and build with a new one",
 		func(multiGroup bool) {
 			kind := strings.ToLower(kbc.Kind)
 			gvk := resource.GVK{Group: kbc.Group, Domain: kbc.Domain, Version: kbc.Version, Kind: kbc.Kind}
@@ -124,6 +124,34 @@ var _ = Describe("a controller recorded in a legacy PROJECT file", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(string(mainContent)).To(ContainSubstring("controller." + kbc.Kind + "BackupReconciler{"))
 		Expect(string(mainContent)).To(ContainSubstring("controller." + kbc.Kind + "Reconciler{"))
+	})
+
+	It("should upgrade an existing controller suite without starting a conversion server", func() {
+		Expect(kbc.Init("--plugins", "go/v4", "--domain", kbc.Domain)).To(Succeed())
+		Expect(kbc.CreateAPI("--group", kbc.Group, "--version", "v1", "--kind", kbc.Kind,
+			"--resource", "--controller=false", "--make=false")).To(Succeed())
+		Expect(kbc.CreateAPI("--group", kbc.Group, "--version", "v2", "--kind", kbc.Kind,
+			"--resource", "--controller", "--make=false")).To(Succeed())
+		Expect(kbc.CreateWebhook("--group", kbc.Group, "--version", "v1", "--kind", kbc.Kind,
+			"--conversion", "--spoke", "v2", "--make=false")).To(Succeed())
+
+		By("restoring the previous envtest setup and adding custom code")
+		path := filepath.Join(kbc.Dir, "internal", "controller", "suite_test.go")
+		content, err := os.ReadFile(path)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(content)).To(ContainSubstring("runtime.NewScheme()"))
+		legacy := strings.Replace(string(content), "\t\"k8s.io/apimachinery/pkg/runtime\"\n", "", 1)
+		legacy = strings.Replace(legacy, "\t\tScheme:                runtime.NewScheme(),\n", "", 1)
+		Expect(legacy).NotTo(ContainSubstring("runtime.NewScheme()"))
+		const custom = "func setupFixtures() {}"
+		Expect(os.WriteFile(path, []byte(legacy+"\n"+custom+"\n"), 0o644)).To(Succeed())
+
+		By("registering the storage version in the same suite")
+		Expect(kbc.CreateAPI("--group", kbc.Group, "--version", "v1", "--kind", kbc.Kind,
+			"--resource=false", "--controller", "--controller-name", strings.ToLower(kbc.Kind)+"-hub",
+			"--make=false")).To(Succeed())
+		Expect(os.ReadFile(path)).To(And(ContainSubstring(custom), ContainSubstring("runtime.NewScheme()")))
+		Expect(kbc.Make("test")).To(Succeed())
 	})
 })
 
