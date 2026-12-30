@@ -92,6 +92,23 @@ Resolve conflicts there, complete the merge locally, and push the branch.
 :book: **More info:** https://kubebuilder.io/reference/commands/alpha_update
 `
 
+// PreservedWorkflowsTmpl explains how to recover workflow updates omitted from a squash.
+const PreservedWorkflowsTmpl = `
+## Review GitHub Actions workflows
+
+This branch keeps the original .github/workflows directory. Check that the workflows
+still match the updated Makefile. To include workflow changes in the three-way merge,
+run this command locally from a clean checkout of the original project.
+
+~~~sh
+kubebuilder alpha update --from-version %[1]s --to-version %[2]s --output-branch review-workflows --force
+~~~
+
+If your base branch is not main, add --from-branch with its name. The --force flag
+keeps conflict markers. Review the changes in .github/workflows and resolve conflicts
+before applying just those changes to the update branch.
+`
+
 // FirstURL is a helper to grab the first URL-looking token from gh stdout
 func FirstURL(s string) string {
 	for f := range strings.FieldsSeq(s) {

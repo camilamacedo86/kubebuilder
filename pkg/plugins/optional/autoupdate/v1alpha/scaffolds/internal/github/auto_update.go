@@ -24,7 +24,7 @@ import (
 
 var _ machinery.Template = &AutoUpdate{}
 
-// AutoUpdate scaffolds the GitHub Action to lint the project
+// AutoUpdate scaffolds the GitHub Actions workflow to update the project.
 type AutoUpdate struct {
 	machinery.TemplateMixin
 	machinery.BoilerplateMixin
@@ -62,8 +62,6 @@ jobs:
       contents: write  # Create and push the update branch
       issues: write    # Create GitHub Issue with PR link
     runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: {{ "${{ secrets.GITHUB_TOKEN }}" }}
 
     # Checkout the repository.
     steps:
@@ -94,18 +92,17 @@ jobs:
         sudo mv kubebuilder /usr/local/bin/
         kubebuilder version
 
-    # Run the Kubebuilder alpha update command.
-    # More info: https://kubebuilder.io/reference/commands/alpha_update
     - name: Run kubebuilder alpha update
-      # Executes the update command with specified flags.
-      # --force: Completes the merge even if conflicts occur, leaving conflict markers.
-      # --push: Automatically pushes the resulting output branch to the 'origin' remote.
-      # --restore-path: Preserves specified paths (e.g., CI workflow files) when squashing.
-      # --open-gh-issue: Creates a GitHub Issue with a link for opening a PR for review.
+      # To include workflow updates, set a repository secret with write access to
+      # Contents and Workflows. See https://book.kubebuilder.io/plugins/available/autoupdate-v1-alpha
+      env:
+        GH_TOKEN: {{ "${{ secrets.GITHUB_TOKEN }}" }}
+        KUBEBUILDER_WORKFLOW_TOKEN: {{ "${{ secrets.KUBEBUILDER_WORKFLOW_TOKEN }}" }}
       run: |
-        kubebuilder alpha update \
-          --force \
-          --push \
-          --restore-path .github/workflows \
-          --open-gh-issue
+        args=(--force --push --open-gh-issue)
+        if [[ -z "$KUBEBUILDER_WORKFLOW_TOKEN" ]]; then
+          # GITHUB_TOKEN cannot push changes to workflow files.
+          args+=(--restore-path .github/workflows)
+        fi
+        kubebuilder alpha update "${args[@]}"
 `

@@ -24,7 +24,9 @@ import (
 	log "log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -125,6 +127,25 @@ type Update struct {
 // Update a project using a default three-way Git merge.
 // This helps apply new scaffolding changes while preserving custom code.
 func (opts *Update) Update() error {
+	pushConfig := opts.GitConfig
+	var workflowToken string
+	if opts.Push && opts.OpenGhIssue && os.Getenv("GITHUB_ACTIONS") == "true" && os.Getenv("GH_TOKEN") != "" {
+		// AutoUpdate disables checkout credentials. Use the GitHub CLI only for this push.
+		pushConfig = append(slices.Clone(pushConfig),
+			"credential.https://github.com.helper=",
+			"credential.https://github.com.helper=!gh auth git-credential")
+
+		// Keep the optional workflow token out of generators, Makefiles and issue creation.
+		const workflowTokenEnv = "KUBEBUILDER_WORKFLOW_TOKEN"
+		workflowToken = os.Getenv(workflowTokenEnv)
+		if workflowToken != "" {
+			if err := os.Unsetenv(workflowTokenEnv); err != nil {
+				return fmt.Errorf("failed to unset %s: %w", workflowTokenEnv, err)
+			}
+			defer func() { _ = os.Setenv(workflowTokenEnv, workflowToken) }()
+		}
+	}
+
 	log.Info("Checking out base branch", "branch", opts.FromBranch)
 	checkoutCmd := helpers.GitCmd(opts.GitConfig, "checkout", opts.FromBranch)
 	if err := checkoutCmd.Run(); err != nil {
@@ -204,7 +225,11 @@ func (opts *Update) Update() error {
 		if err := helpers.GitCmd(opts.GitConfig, "checkout", out).Run(); err != nil {
 			return fmt.Errorf("failed to checkout %s: %w", out, err)
 		}
-		if err := helpers.GitCmd(opts.GitConfig, "push", "-u", "origin", out).Run(); err != nil {
+		push := helpers.GitCmd(pushConfig, "push", "-u", "origin", out)
+		if workflowToken != "" {
+			push.Env = append(push.Environ(), "GH_TOKEN="+workflowToken)
+		}
+		if err := push.Run(); err != nil {
 			return fmt.Errorf("failed to push %s: %w", out, err)
 		}
 	}
@@ -252,6 +277,12 @@ func (opts *Update) openGitHubIssue(hasConflicts bool) error {
 		body = fmt.Sprintf(helpers.IssueBodyTmplWithConflicts, opts.ToVersion, createPRURL, opts.FromVersion, out)
 	} else {
 		body = fmt.Sprintf(helpers.IssueBodyTmpl, opts.ToVersion, createPRURL, opts.FromVersion, out)
+	}
+	for _, path := range opts.RestorePath {
+		if filepath.ToSlash(filepath.Clean(strings.TrimSpace(path))) == ".github/workflows" {
+			body += fmt.Sprintf(helpers.PreservedWorkflowsTmpl, opts.FromVersion, opts.ToVersion)
+			break
+		}
 	}
 
 	log.Info("Creating GitHub Issue")
@@ -320,17 +351,28 @@ func (opts *Update) getOutputBranchName() string {
 	return fmt.Sprintf("kubebuilder-update-from-%s-to-%s", opts.FromVersion, opts.ToVersion)
 }
 
-// preservePaths checks out the paths specified in RestorePath
-func (opts *Update) preservePaths() {
+// preservePaths restores the base tree, removing files introduced by the merge.
+func (opts *Update) preservePaths() error {
 	for _, p := range opts.RestorePath {
 		p = strings.TrimSpace(p)
 		if p == "" {
 			continue
 		}
-		if err := helpers.GitCmd(opts.GitConfig, "checkout", opts.FromBranch, "--", p).Run(); err != nil {
-			log.Warn("failed to restore preserved path", "path", p, "branch", opts.FromBranch, "error", err)
+		// Git restore rejects paths missing from both the index and the base branch.
+		files, err := helpers.GitCmd(opts.GitConfig, "ls-files", "--with-tree="+opts.FromBranch, "--", p).Output()
+		if err != nil {
+			return fmt.Errorf("failed to list files to restore in %q: %w", p, err)
+		}
+		if len(files) == 0 {
+			log.Warn("no tracked files to restore", "path", p, "branch", opts.FromBranch)
+			continue
+		}
+		if err := helpers.GitCmd(opts.GitConfig, "restore", "--source="+opts.FromBranch,
+			"--staged", "--worktree", "--", p).Run(); err != nil {
+			return fmt.Errorf("failed to restore %q from %s: %w", p, opts.FromBranch, err)
 		}
 	}
+	return nil
 }
 
 // squashToOutputBranch takes the exact tree of the MergeBranch and writes it as ONE commit
@@ -355,8 +397,10 @@ func (opts *Update) squashToOutputBranch(hasConflicts bool) error {
 		return fmt.Errorf("checkout %s content: %w", "merge", err)
 	}
 
-	// 3) optionally restore preserved paths from base (tests assert on 'git restore …')
-	opts.preservePaths()
+	// 3) optionally restore preserved paths from base
+	if err := opts.preservePaths(); err != nil {
+		return err
+	}
 
 	// 4) stage and single squashed commit
 	if err := helpers.GitCmd(opts.GitConfig, "add", "--all").Run(); err != nil {

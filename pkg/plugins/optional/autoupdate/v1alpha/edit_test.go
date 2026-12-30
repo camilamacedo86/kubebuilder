@@ -17,9 +17,13 @@ limitations under the License.
 package v1alpha
 
 import (
+	"os/exec"
+	"strings"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/spf13/afero"
+	"sigs.k8s.io/yaml"
 
 	"sigs.k8s.io/kubebuilder/v4/pkg/config"
 	cfgv3 "sigs.k8s.io/kubebuilder/v4/pkg/config/v3"
@@ -55,4 +59,39 @@ var _ = Describe("editSubcommand", func() {
 
 		Expect(err).NotTo(HaveOccurred())
 	})
+
+	DescribeTable("runs the generated update step with the selected workflow permissions",
+		func(workflowToken, expectedArgs string) {
+			Expect(cfg.SetCliVersion("v4.16.0")).To(Succeed())
+			Expect(subCmd.Scaffold(fs)).To(Succeed())
+			data, err := afero.ReadFile(fs.FS, ".github/workflows/auto_update.yml")
+			Expect(err).NotTo(HaveOccurred())
+			var workflow struct {
+				Jobs map[string]struct {
+					Steps []struct {
+						Env map[string]string
+						Run string
+					}
+				}
+			}
+			Expect(yaml.Unmarshal(data, &workflow)).To(Succeed())
+			steps := workflow.Jobs["auto-update"].Steps
+			Expect(steps).NotTo(BeEmpty())
+			update := steps[len(steps)-1]
+			Expect(update.Env["GH_TOKEN"]).To(Equal("${{ secrets.GITHUB_TOKEN }}"))
+			Expect(update.Env["KUBEBUILDER_WORKFLOW_TOKEN"]).To(Equal("${{ secrets.KUBEBUILDER_WORKFLOW_TOKEN }}"))
+
+			By("checking the update arguments without contacting GitHub")
+			cmd := exec.Command("bash", "-e")
+			cmd.Env = []string{"KUBEBUILDER_WORKFLOW_TOKEN=" + workflowToken}
+			cmd.Stdin = strings.NewReader(`kubebuilder() { echo "kubebuilder $*"; }
+` + update.Run)
+			output, err := cmd.CombinedOutput()
+			Expect(err).NotTo(HaveOccurred(), string(output))
+			Expect(string(output)).To(Equal("kubebuilder alpha update " + expectedArgs + "\n"))
+		},
+		Entry("preserves workflows with the built-in token", "",
+			"--force --push --open-gh-issue --restore-path .github/workflows"),
+		Entry("merges workflows with a workflow token", "workflow-token", "--force --push --open-gh-issue"),
+	)
 })

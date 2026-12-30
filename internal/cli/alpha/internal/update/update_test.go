@@ -193,6 +193,57 @@ exit 1`
 			))
 		})
 
+		DescribeTable("limits GitHub Actions credentials to the update push",
+			func(actions, workflowToken, pushSource string) {
+				opts.Push = true
+				opts.OpenGhIssue = true
+				GinkgoT().Setenv("GITHUB_ACTIONS", actions)
+				GinkgoT().Setenv("GH_TOKEN", "dummy-default")
+				GinkgoT().Setenv("KUBEBUILDER_WORKFLOW_TOKEN", workflowToken)
+
+				By("recording which credential each subprocess receives")
+				script := `#!/bin/bash
+case "$GH_TOKEN" in
+  dummy-default) source=default ;;
+  dummy-workflow) source=workflow ;;
+  *) source=other ;;
+esac
+if [[ -n "$KUBEBUILDER_WORKFLOW_TOKEN" ]]; then source=exposed; fi
+echo "$source ${0##*/} $*" >> "` + logFile + `"
+case "$1 $2" in
+  "repo view") echo acme/repo ;;
+  "issue create") echo https://github.com/acme/repo/issues/1 ;;
+esac`
+				for _, bin := range []string{mockGit, mockMake, mocksh, filepath.Join(tmpDir, "gh")} {
+					Expect(mockBinResponse(script, bin)).To(Succeed())
+				}
+				gock.Off()
+				mockURLResponse(script, "https://github.com/kubernetes-sigs/kubebuilder/releases/download", 2, 200)
+
+				Expect(opts.Update()).To(Succeed())
+				Expect(os.Getenv("KUBEBUILDER_WORKFLOW_TOKEN")).To(Equal(workflowToken))
+				logs, readErr := os.ReadFile(logFile)
+				Expect(readErr).NotTo(HaveOccurred())
+				commands := string(logs)
+				Expect(commands).NotTo(ContainSubstring("dummy-"))
+				Expect(commands).To(ContainSubstring("default kubebuilder alpha generate"))
+				Expect(commands).To(ContainSubstring("default make manifests"))
+				Expect(commands).To(ContainSubstring("default gh issue create"))
+
+				push := "push -u origin " + opts.getOutputBranchName()
+				if actions == "true" {
+					push = "-c credential.https://github.com.helper= " +
+						"-c credential.https://github.com.helper=!gh auth git-credential " + push
+				}
+				push = pushSource + " git " + push
+				Expect(commands).To(ContainSubstring(push))
+				Expect(strings.Replace(commands, push, "", 1)).NotTo(MatchRegexp("(?m)^(workflow|exposed|other) "))
+			},
+			Entry("uses the built-in token for older workflows", "true", "", "default"),
+			Entry("uses the optional workflow token for the push only", "true", "dummy-workflow", "workflow"),
+			Entry("leaves local Git authentication unchanged", "false", "", "default"),
+		)
+
 		It("returns error when checkout fails before push", func() {
 			opts.Push = true
 			out := opts.getOutputBranchName()
@@ -599,13 +650,32 @@ exit 0`
 		})
 
 		It("trims restore-path and skips blanks", func() {
+			fake := `#!/bin/bash
+echo "$@" >> "` + logFile + `"
+if [[ "$1" == "ls-files" ]]; then echo "$4/file"; fi`
+			Expect(mockBinResponse(fake, mockGit)).To(Succeed())
 			opts.RestorePath = []string{" .github/workflows ", "", "docs"}
 			Expect(opts.squashToOutputBranch(false)).To(Succeed())
 
 			s, _ := os.ReadFile(logFile)
-			Expect(string(s)).To(ContainSubstring("checkout main -- docs"))
-			Expect(string(s)).To(ContainSubstring("checkout main -- .github/workflows"))
+			Expect(string(s)).To(ContainSubstring("restore --source=main --staged --worktree -- docs"))
+			Expect(string(s)).To(ContainSubstring("restore --source=main --staged --worktree -- .github/workflows"))
+			Expect(strings.Count(string(s), "restore --source=")).To(Equal(2))
 		})
+
+		DescribeTable("stops before committing if a path cannot be restored", func(command, message string) {
+			fake := `#!/bin/bash
+echo "$@" >> "` + logFile + `"
+if [[ "$1" == "` + command + `" ]]; then exit 1; fi
+if [[ "$1" == "ls-files" ]]; then echo "docs/file"; fi`
+			Expect(mockBinResponse(fake, mockGit)).To(Succeed())
+			opts.RestorePath = []string{"docs"}
+			Expect(opts.squashToOutputBranch(false)).To(MatchError(ContainSubstring(message)))
+			Expect(os.ReadFile(logFile)).NotTo(ContainSubstring("commit --no-verify"))
+		},
+			Entry("when listing files fails", "ls-files", `failed to list files to restore in "docs"`),
+			Entry("when restoring files fails", "restore", `failed to restore "docs" from main`),
+		)
 	})
 
 	Context("getOutputBranchName", func() {

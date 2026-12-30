@@ -46,6 +46,34 @@ The plugin scaffolds a GitHub Actions workflow that checks for new Kubebuilder r
 
 <img width="600" height="188" alt="Conflicts" src="https://github.com/user-attachments/assets/2142887a-730c-499a-94df-c717f09ab600" />
 
+## Updating GitHub Actions workflows
+
+The built-in `GITHUB_TOKEN` can push the update branch, but it cannot change workflow
+files. By default, AutoUpdate keeps `.github/workflows` from your base branch. The
+upgrade issue explains how to review the workflow changes locally. Check that the
+workflows still use the right Makefile targets, especially after a Helm upgrade.
+
+To include workflow files in the three-way merge, follow these steps.
+
+1. If your `.github/workflows/auto_update.yml` always passes `--restore-path .github/workflows`,
+   back up your edits and run `kubebuilder edit --plugins=autoupdate/v1-alpha` once.
+   The plugin overwrites `auto_update.yml`. Reapply your custom steps and merge the
+   updated workflow into your default branch.
+2. Create a [fine-grained personal access token][fine-grained-token] for this repository
+   only. Give it **Contents** and **Workflows** read and write access.
+3. Store the token as a [repository secret][secrets] named `KUBEBUILDER_WORKFLOW_TOKEN`.
+   Run **Auto Update** from the **Actions** tab or wait for the next scheduled run.
+
+AutoUpdate uses the optional token to push the branch and the built-in token to open
+the issue. Review the workflow changes and resolve any conflicts before merging.
+Pushes with a personal access token can [trigger other workflows][workflow-events].
+Remove the secret to return to the default behavior.
+
+If you already merged an upgrade that kept older workflows, start from a checkout
+of the project **before** that upgrade. Run the command in the upgrade issue locally
+and apply only the reviewed workflow changes to your current project. A later
+three-way merge can treat older workflow contents as your customizations.
+
 ## Customizing the workflow
 
 The generated workflow uses the `kubebuilder alpha update` command with default flags. You can customize the workflow by editing `.github/workflows/auto_update.yml` to add additional flags:
@@ -53,7 +81,7 @@ The generated workflow uses the `kubebuilder alpha update` command with default 
 **Default flags used:**
 - `--force` - Continue even if conflicts occur (automation-friendly)
 - `--push` - Automatically push the output branch to remote
-- `--restore-path .github/workflows` - Preserve CI workflows from base branch
+- `--restore-path .github/workflows` - Keep the original workflows when `KUBEBUILDER_WORKFLOW_TOKEN` is absent
 - `--open-gh-issue` - Create a GitHub Issue with PR compare link
 
 **Additional available flags:**
@@ -69,18 +97,12 @@ For complete documentation on all available flags, see the [`kubebuilder alpha u
 
 **Example: Customize commit messages**
 
-Edit `.github/workflows/auto_update.yml`:
+In `.github/workflows/auto_update.yml`, add the message flags to the existing command.
 
-```yaml
-- name: Run kubebuilder alpha update
-  run: |
-    kubebuilder alpha update \
-      --force \
-      --push \
-      --restore-path .github/workflows \
-      --open-gh-issue \
-      --merge-message "chore: update kubebuilder scaffold" \
-      --conflict-message "chore: update with conflicts - review needed"
+```bash
+kubebuilder alpha update "${args[@]}" \
+  --merge-message "chore: update kubebuilder scaffold" \
+  --conflict-message "chore: update with conflicts - review needed"
 ```
 
 ## Demonstration
@@ -88,3 +110,6 @@ Edit `.github/workflows/auto_update.yml`:
 <iframe width="560" height="315" src="https://www.youtube.com/embed/dHNKx5jPSqc?si=wYwZZ0QLwFij10Sb" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
 
 [alpha-update-command]: ./../../reference/commands/alpha_update.md
+[fine-grained-token]: https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token
+[secrets]: https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets
+[workflow-events]: https://docs.github.com/en/actions/concepts/security/github_token

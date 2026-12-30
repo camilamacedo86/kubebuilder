@@ -204,6 +204,28 @@ exit 0`
 	})
 
 	Context("OpenGitHubIssue", func() {
+		DescribeTable("explains how to review preserved workflows only when requested",
+			func(path string, conflicts, preserved bool) {
+				update := Update{
+					FromBranch: defaultBranch, FromVersion: testFromVersion, ToVersion: testToVersion,
+					RestorePath: []string{path},
+				}
+				Expect(update.openGitHubIssue(conflicts)).To(Succeed())
+				body, readErr := os.ReadFile(logFile)
+				Expect(readErr).NotTo(HaveOccurred())
+				if preserved {
+					Expect(body).To(ContainSubstring("keeps the original .github/workflows"))
+					Expect(body).To(ContainSubstring("kubebuilder alpha update --from-version v4.5.0 " +
+						"--to-version v4.6.0 --output-branch review-workflows"))
+				} else {
+					Expect(body).NotTo(ContainSubstring("review-workflows"))
+				}
+			},
+			Entry("clean merge", ".github/workflows", false, true),
+			Entry("conflicts", " ./.github/workflows/ ", true, true),
+			Entry("other paths", "docs", false, false),
+		)
+
 		It("creates issue without conflicts", func() {
 			opts.FromBranch = defaultBranch
 			opts.FromVersion = "v4.5.1"
